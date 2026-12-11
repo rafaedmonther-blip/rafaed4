@@ -90,6 +90,10 @@
     <h3>MPU-6050 عبر ESP32 + كاميرا داخلية</h3>
 
     <div class="row">
+      <button id="btnConnectSerial">ربط ESP32 عبر الكيبل</button>
+    </div>
+
+    <div class="row">
       <button id="btnCamMode" class="active">الكاميرا: داخل المجسم</button>
       <button id="btnSim" class="active">محاكي 6050: شغال</button>
     </div>
@@ -158,7 +162,6 @@
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
 
-    // إضاءة مشرقة جداً لمنع الظلام داخل وخارج المجسم
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0x94a3b8, 2.2);
     scene.add(hemiLight);
 
@@ -173,11 +176,9 @@
     backLight.position.set(0, -3, -6);
     scene.add(backLight);
 
-    // مجموعة المجسم التي تتحرك حسب بيانات MPU-6050 من ESP32
     const modelRig = new THREE.Group();
     scene.add(modelRig);
 
-    // إضاءة داخلية قوية تتحرك مع الكاميرا داخل المجسم
     const insidePointLight = new THREE.PointLight(0xfffbeb, 7.5, 18, 1.0);
     const insideSpotLight = new THREE.SpotLight(0xffffff, 10.0, 20, Math.PI / 3, 0.45, 1.0);
     insidePointLight.add(insideSpotLight);
@@ -186,6 +187,7 @@
 
     const statusBox = document.getElementById('statusBox');
     const mpuReadout = document.getElementById('mpuReadout');
+    const btnConnectSerial = document.getElementById('btnConnectSerial');
     const btnCamMode = document.getElementById('btnCamMode');
     const btnSim = document.getElementById('btnSim');
     const btnLightMode = document.getElementById('btnLightMode');
@@ -202,7 +204,6 @@
     let manualPitchDeg = 0;
     let manualRollDeg = 0;
 
-    // قيم حية يمكن تحديثها من ESP32 مباشرة عبر window.updateMPUFromESP32(pitch, roll, yaw)
     let livePitchDeg = 0;
     let liveRollDeg = 0;
     let liveYawDeg = 0;
@@ -216,9 +217,56 @@
       liveYawDeg = Number(yaw) || 0;
     };
 
+    function parseMPUString(line) {
+      const pMatch = line.match(/P:([-\d.]+)/i);
+      const rMatch = line.match(/R:([-\d.]+)/i);
+      const yMatch = line.match(/Y:([-\d.]+)/i);
+      if (pMatch || rMatch) {
+        const p = pMatch ? parseFloat(pMatch[1]) : 0;
+        const r = rMatch ? parseFloat(rMatch[1]) : 0;
+        const y = yMatch ? parseFloat(yMatch[1]) : 0;
+        window.updateMPUFromESP32(p, r, y);
+      }
+    }
+
+    btnConnectSerial.addEventListener('click', async () => {
+      if (!('serial' in navigator)) {
+        statusBox.innerHTML = 'المتصفح لا يدعم Web Serial — استخدم Google Chrome أو Microsoft Edge.';
+        return;
+      }
+
+      try {
+        const serialPort = await navigator.serial.requestPort();
+        await serialPort.open({ baudRate: 115200 });
+        btnConnectSerial.textContent = 'متصل عبر الكيبل ✅';
+        btnConnectSerial.classList.add('active');
+        statusBox.innerHTML = 'تم الاتصال بـ ESP32 عبر الكيبل وجاري استقبال حركة MPU-6050.';
+
+        const textDecoder = new TextDecoderStream();
+        const readableStreamClosed = serialPort.readable.pipeTo(textDecoder.writable);
+        const serialReader = textDecoder.readable.getReader();
+
+        let buffer = '';
+        while (true) {
+          const { value, done } = await serialReader.read();
+          if (done) break;
+          if (value) {
+            buffer += value;
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop();
+            for (const line of lines) {
+              if (line.trim()) parseMPUString(line.trim());
+            }
+          }
+        }
+        await readableStreamClosed.catch(() => {});
+      } catch (err) {
+        statusBox.innerHTML = 'لم يكتمل الاتصال بالكيبل أو تم إلغاؤه.';
+      }
+    });
+
     function applyCameraPreset() {
       if (insideCameraMode) {
-        // وضع الكاميرا داخل مركز المجسم مع إمكانية تحريك العمق للأمام/للخلف
         camera.position.set(0, 0, camDepthOffset);
         controls.target.set(0, 0, camDepthOffset - 1.5);
       } else {
