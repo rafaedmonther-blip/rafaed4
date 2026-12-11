@@ -1,0 +1,252 @@
+﻿<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OR Simulator - ESP32 & MPU-6050</title>
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #14181f;
+      font-family: Tahoma, Arial, sans-serif;
+    }
+    #hud {
+      position: fixed;
+      top: 12px;
+      right: 12px;
+      z-index: 10;
+      background: rgba(15, 20, 28, 0.85);
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+      max-width: 92vw;
+    }
+    button {
+      background: #1e88e5;
+      color: #fff;
+      border: none;
+      padding: 7px 12px;
+      border-radius: 7px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover {
+      background: #1565c0;
+    }
+    #status, #angles {
+      font-size: 12px;
+      color: #d0e2ff;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <button id="btnConnect">ربط ESP32</button>
+    <button id="btnDemo">تجربة حركة 6050</button>
+    <span id="status">الحالة: غير متصل</span>
+    <span id="angles">Pitch: 0° | Roll: 0° | Yaw: 0°</span>
+  </div>
+
+  <!-- تأكد من وجود هذه الملفات بنفس المجلد داخل المستودع -->
+  <script src="three.min.js"></script>
+  <script src="MTLLoader.js"></script>
+  <script src="OBJLoader.js"></script>
+
+  <script>
+    // 1. إعداد المشهد والكاميرا داخل الغرفة
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1d232b);
+
+    const camera = new THREE.PerspectiveCamera(
+      60,
+      window.innerWidth / window.innerHeight,
+      0.05,
+      100
+    );
+
+    // نقطة البداية جوا الغرفة (عدّل الأرقام إذا كانت الغرفة أزاح أو أصغر/أكبر)
+    const camStart = { x: 0, y: 1.5, z: 2.0 };
+    camera.position.set(camStart.x, camStart.y, camStart.z);
+
+    // حدود الغرفة حتى لا تخرج الكاميرا خارج الجدران أو السقف أو الأرضية
+    const roomBounds = {
+      minX: -3.2, maxX: 3.2,
+      minY: 0.7,  maxY: 2.6,
+      minZ: -3.2, maxZ: 3.2
+    };
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    document.body.appendChild(renderer.domElement);
+
+    // إضاءة واضحة داخل الغرفة
+    scene.add(new THREE.AmbientLight(0xffffff, 1.0));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    dirLight.position.set(2, 4, 3);
+    scene.add(dirLight);
+
+    // كائن اللارنغوسكوب (نحاول نلقاه بالاسم من الموديل، وإذا ما تسمّى نربط على محور وهمي/كائن)
+    let laryngoscope = null;
+    let rootModel = null;
+
+    // 2. تحميل المواد والموديل untitled.mtl + untitled.obj
+    const mtlLoader = new THREE.MTLLoader();
+    mtlLoader.load(
+      "untitled.mtl",
+      function (materials) {
+        materials.preload();
+        const objLoader = new THREE.OBJLoader();
+        objLoader.setMaterials(materials);
+        objLoader.load(
+          "untitled.obj",
+          function (object) {
+            rootModel = object;
+            scene.add(object);
+
+            // البحث عن جزء اللارنغوسكوب إذا كان اسمه يحتوي على laryngo أو scope
+            object.traverse(function (child) {
+              if (child.name && /laryngo|scope|blade|tube/i.test(child.name)) {
+                laryngoscope = child;
+              }
+            });
+
+            // ضبط الكاميرا قريبة من مركز المشهد جوا الغرفة
+            const box = new THREE.Box3().setFromObject(object);
+            const center = box.getCenter(new THREE.Vector3());
+            camera.position.set(center.x, Math.min(center.y + 0.5, roomBounds.maxY - 0.2), center.z + 1.5);
+            camera.lookAt(center);
+          },
+          undefined,
+          function (err) {
+            console.error("خطأ بتحميل untitled.obj:", err);
+          }
+        );
+      },
+      undefined,
+      function (err) {
+        // إذا ما لقى untitled.mtl يحمّل untitled.obj مباشرة
+        console.warn("تنبيه: تحميل untitled.obj بدون MTL:", err);
+        const objLoader = new THREE.OBJLoader();
+        objLoader.load("untitled.obj", function (object) {
+          rootModel = object;
+          scene.add(object);
+        });
+      }
+    );
+
+    // تحريك بسيط بالكيبورد (WASD أو الأسهم) للتجربة داخل الغرفة
+    const keys = {};
+    window.addEventListener("keydown", (e) => (keys[e.key.toLowerCase()] = true));
+    window.addEventListener("keyup", (e) => (keys[e.key.toLowerCase()] = false));
+
+    // 3. استقبال بيانات MPU-6050 وتطبيقها على اللارنغوسكوب
+    let pitchDeg = 0, rollDeg = 0, yawDeg = 0;
+    let demoMode = false;
+
+    function applyMPUAngles(pitch, roll, yaw) {
+      pitchDeg = pitch;
+      rollDeg = roll;
+      yawDeg = yaw;
+      document.getElementById("angles").textContent =
+        `Pitch: ${pitch.toFixed(1)}° | Roll: ${roll.toFixed(1)}° | Yaw: ${yaw.toFixed(1)}°`;
+
+      const target = laryngoscope || rootModel;
+      if (!target) return;
+
+      // تحويل الدرجات إلى راديان (يمكن عكس الإشارة + أو - حسب اتجاه الحساس)
+      target.rotation.x = THREE.Math.degToRad(pitch);
+      target.rotation.z = THREE.Math.degToRad(-roll);
+      target.rotation.y = THREE.Math.degToRad(yaw);
+    }
+
+    // زر تجربة محاكاة 6050 بدون هاردوير
+    document.getElementById("btnDemo").addEventListener("click", () => {
+      demoMode = !demoMode;
+      document.getElementById("status").textContent =
+        demoMode ? "الحالة: وضع تجربة MPU-6050" : "الحالة: غير متصل";
+    });
+
+    // زر ربط ESP32 عبر Web Serial (USB) أو WebSocket
+    // ملاحظة: Web Serial يشتغل على Chrome/Edge عبر HTTPS أو localhost
+    let port, reader;
+    document.getElementById("btnConnect").addEventListener("click", async () => {
+      const statusEl = document.getElementById("status");
+      if (!("serial" in navigator)) {
+        statusEl.textContent = "الحالة: المتصفح لا يدعم Web Serial (استخدم Chrome/Edge)";
+        return;
+      }
+      try {
+        port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        statusEl.textContent = "الحالة: متصل بـ ESP32 (115200)";
+
+        const decoder = new TextDecoderStream();
+        port.readable.pipeTo(decoder.writable);
+        reader = decoder.readable.getReader();
+
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += value;
+          const lines = buffer.split("\n");
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            // نتوقع من ESP32 سطر بصيغة: pitch,roll,yaw  مثلاً: 12.5,-4.2,30.0
+            const parts = line.trim().split(",");
+            if (parts.length >= 2) {
+              const p = parseFloat(parts[0]) || 0;
+              const r = parseFloat(parts[1]) || 0;
+              const y = parseFloat(parts[2]) || 0;
+              applyMPUAngles(p, r, y);
+            }
+          }
+        }
+      } catch (err) {
+        statusEl.textContent = "الحالة: فشل الربط أو أُلغي";
+        console.error(err);
+      }
+    });
+
+    // 4. حلقة الرسم وحصر الكاميرا جوا الغرفة
+    function animate() {
+      requestAnimationFrame(animate);
+
+      const moveSpeed = 0.04;
+      if (keys["w"] || keys["arrowup"])    camera.position.z -= moveSpeed;
+      if (keys["s"] || keys["arrowdown"])  camera.position.z += moveSpeed;
+      if (keys["a"] || keys["arrowleft"])  camera.position.x -= moveSpeed;
+      if (keys["d"] || keys["arrowright"]) camera.position.x += moveSpeed;
+      if (keys["q"]) camera.position.y += moveSpeed * 0.6;
+      if (keys["e"]) camera.position.y -= moveSpeed * 0.6;
+
+      // حصر الكاميرا داخل الغرفة حتى لا تخرج برة أبداً
+      camera.position.x = Math.max(roomBounds.minX, Math.min(roomBounds.maxX, camera.position.x));
+      camera.position.y = Math.max(roomBounds.minY, Math.min(roomBounds.maxY, camera.position.y));
+      camera.position.z = Math.max(roomBounds.minZ, Math.min(roomBounds.maxZ, camera.position.z));
+
+      if (demoMode) {
+        const t = performance.now() * 0.002;
+        applyMPUAngles(Math.sin(t) * 18, Math.cos(t) * 12, Math.sin(t * 0.5) * 20);
+      }
+
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener("resize", () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
