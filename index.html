@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي MPU-6050 + ESP32 — حركة على الأرض / القاع</title>
+  <title>محاكي MPU-6050 + ESP32 — مشي على القاع عند رأس المريض</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -24,7 +24,7 @@
       border: 1px solid rgba(148, 163, 184, 0.3);
       border-radius: 12px;
       padding: 12px 14px;
-      width: 320px;
+      width: 325px;
       max-height: calc(100vh - 24px);
       overflow-y: auto;
       backdrop-filter: blur(8px);
@@ -40,7 +40,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      margin-bottom: 10px;
+      margin-bottom: 9px;
       font-size: 12px;
     }
     button {
@@ -48,8 +48,8 @@
       color: #f8fafc;
       border: 1px solid #475569;
       border-radius: 8px;
-      padding: 6px 10px;
-      font-size: 12px;
+      padding: 6px 9px;
+      font-size: 11.5px;
       cursor: pointer;
       flex: 1;
     }
@@ -60,7 +60,7 @@
       color: #ffffff;
     }
     input[type="range"] {
-      width: 118px;
+      width: 115px;
       accent-color: #38bdf8;
     }
     .mpu-box {
@@ -87,50 +87,55 @@
 </head>
 <body>
   <div class="panel">
-    <h3>MPU-6050 عبر ESP32 — مستوى الأرض / القاع</h3>
+    <h3>MPU-6050 عبر ESP32 — مشي على القاع</h3>
 
     <div class="row">
-      <button id="btnConnectSerial">ربط ESP32 عبر الكيبل</button>
+      <button id="btnConnectSerial">ربط ESP32 (USB)</button>
       <button id="btnZeroCal" class="active">معايرة (0°)</button>
     </div>
 
     <div class="row">
-      <button id="btnFloorView" class="active">وضع: أرض / قاع</button>
-      <button id="btnLockYaw" class="active">تثبيت Yaw: نعم</button>
+      <button id="btnPatientStart" class="active">بداية: رأس المريض</button>
+      <button id="btnSim">محاكي 6050: متوقف</button>
     </div>
 
     <div class="row">
-      <button id="btnSim">محاكي 6050: متوقف</button>
+      <button id="btnLockYaw" class="active">تثبيت Yaw: نعم</button>
       <button id="btnLightMode" class="active">الإضاءة: ساطعة</button>
     </div>
 
     <div class="row">
-      <label for="floorHeight">ارتفاع الكاميرا (قاع/أرض)</label>
-      <input id="floorHeight" type="range" min="-1.0" max="0.6" step="0.05" value="-0.55" />
+      <label for="floorYSlider">مستوى القاع (فوق الأرض)</label>
+      <input id="floorYSlider" type="range" min="-1.0" max="0.5" step="0.02" value="-0.65" />
     </div>
 
     <div class="row">
-      <label for="camDepth">عمق النظر للأمام/للخلف</label>
-      <input id="camDepth" type="range" min="-1.2" max="1.2" step="0.05" value="0" />
+      <label for="startXSlider">موقع البداية يمين/يسار (X)</label>
+      <input id="startXSlider" type="range" min="-1.0" max="1.0" step="0.05" value="0" />
     </div>
 
     <div class="row">
-      <label for="maxTilt">أقصى زاوية ميل (حد الحركة)</label>
-      <input id="maxTilt" type="range" min="3" max="25" step="1" value="10" />
+      <label for="startZSlider">موقع البداية أمام/خلف (Z)</label>
+      <input id="startZSlider" type="range" min="-1.0" max="1.0" step="0.05" value="0.45" />
     </div>
 
     <div class="row">
-      <label for="weightSlider">ثقل الحركة (نعومة)</label>
-      <input id="weightSlider" type="range" min="0.02" max="0.2" step="0.01" value="0.06" />
+      <label for="roomLimitSlider">حدود الغرفة (منع الخروج)</label>
+      <input id="roomLimitSlider" type="range" min="0.4" max="1.3" step="0.05" value="0.85" />
+    </div>
+
+    <div class="row">
+      <label for="speedSlider">سرعة المشي وثقله</label>
+      <input id="speedSlider" type="range" min="0.005" max="0.04" step="0.002" value="0.015" />
     </div>
 
     <div class="row">
       <label for="lightPower">قوة الإضاءة الداخلية</label>
-      <input id="lightPower" type="range" min="1" max="15" step="0.5" value="8.0" />
+      <input id="lightPower" type="range" min="1" max="15" step="0.5" value="8.5" />
     </div>
 
     <div class="mpu-box" id="mpuReadout">
-      Pitch: 0.0° | Roll: 0.0° | Yaw: 0.0°
+      X: 0.00 | Z: 0.45 | Pitch: 0.0° | Roll: 0.0°
     </div>
 
     <div class="status" id="statusBox">
@@ -167,6 +172,8 @@
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.enableRotate = true;
+    controls.enableZoom = false;
 
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0x94a3b8, 2.2);
     scene.add(hemiLight);
@@ -182,57 +189,52 @@
     backLight.position.set(0, -3, -6);
     scene.add(backLight);
 
-    const modelRig = new THREE.Group();
-    scene.add(modelRig);
+    // المجسم يبقى ثابتاً داخل الغرفة حتى لا يخرج خارج حدوده أو يطير
+    const modelGroup = new THREE.Group();
+    scene.add(modelGroup);
 
-    const insidePointLight = new THREE.PointLight(0xfffbeb, 8.0, 18, 1.0);
-    const insideSpotLight = new THREE.SpotLight(0xffffff, 10.5, 20, Math.PI / 3, 0.45, 1.0);
+    // إضاءة داخلية تتحرك مع المشغل على القاع
+    const insidePointLight = new THREE.PointLight(0xfffbeb, 8.5, 18, 1.0);
+    const insideSpotLight = new THREE.SpotLight(0xffffff, 11.0, 20, Math.PI / 3, 0.45, 1.0);
     insidePointLight.add(insideSpotLight);
     insidePointLight.add(insideSpotLight.target);
-    modelRig.add(insidePointLight);
+    scene.add(insidePointLight);
 
     const statusBox = document.getElementById('statusBox');
     const mpuReadout = document.getElementById('mpuReadout');
     const btnConnectSerial = document.getElementById('btnConnectSerial');
     const btnZeroCal = document.getElementById('btnZeroCal');
-    const btnFloorView = document.getElementById('btnFloorView');
-    const btnLockYaw = document.getElementById('btnLockYaw');
+    const btnPatientStart = document.getElementById('btnPatientStart');
     const btnSim = document.getElementById('btnSim');
+    const btnLockYaw = document.getElementById('btnLockYaw');
     const btnLightMode = document.getElementById('btnLightMode');
-    const floorHeightInput = document.getElementById('floorHeight');
-    const camDepthInput = document.getElementById('camDepth');
-    const maxTiltInput = document.getElementById('maxTilt');
-    const weightSlider = document.getElementById('weightSlider');
+    const floorYSlider = document.getElementById('floorYSlider');
+    const startXSlider = document.getElementById('startXSlider');
+    const startZSlider = document.getElementById('startZSlider');
+    const roomLimitSlider = document.getElementById('roomLimitSlider');
+    const speedSlider = document.getElementById('speedSlider');
     const lightPowerInput = document.getElementById('lightPower');
 
-    let floorViewEnabled = true;
-    let lockYawEnabled = true;
     let simMpuEnabled = false;
+    let lockYawEnabled = true;
     let brightLightMode = true;
-
-    let floorY = parseFloat(floorHeightInput.value);
-    let camDepthOffset = 0;
 
     let rawPitch = 0, rawRoll = 0, rawYaw = 0;
     let offsetPitch = 0, offsetRoll = 0, offsetYaw = 0;
     let hasCalibratedOnce = false;
 
+    // موقع المشي على القاع (X و Z) والارتفاع الثابت فوق القاع (Y)
+    let walkerX = parseFloat(startXSlider.value);
+    let walkerZ = parseFloat(startZSlider.value);
     let smoothPitch = 0;
     let smoothRoll = 0;
-    let smoothYaw = 0;
 
-    function applyCameraPreset() {
-      if (floorViewEnabled) {
-        // الكاميرا قريبة من الأرض / القاع وتنظر بميل طفيف نحو الأرضية
-        camera.position.set(0, floorY, camDepthOffset);
-        controls.target.set(0, floorY - 0.25, camDepthOffset - 1.6);
-      } else {
-        camera.position.set(0, 0.2, camDepthOffset);
-        controls.target.set(0, -0.1, camDepthOffset - 1.5);
-      }
-      insidePointLight.position.set(0, floorY + 0.35, camDepthOffset);
-      insideSpotLight.position.set(0, floorY + 0.35, camDepthOffset);
-      insideSpotLight.target.position.set(0, floorY - 0.3, camDepthOffset - 2.2);
+    function resetToPatientStart() {
+      walkerX = parseFloat(startXSlider.value);
+      walkerZ = parseFloat(startZSlider.value);
+      const floorY = parseFloat(floorYSlider.value);
+      camera.position.set(walkerX, floorY, walkerZ);
+      controls.target.set(walkerX, floorY - 0.12, walkerZ - 1.4);
       controls.update();
     }
 
@@ -257,7 +259,12 @@
       offsetPitch = rawPitch;
       offsetRoll = rawRoll;
       offsetYaw = rawYaw;
-      statusBox.innerHTML = 'تمت معايرة الوضع الحالي كـ (0°) على مستوى الأرض/القاع ✅';
+      statusBox.innerHTML = 'تمت معايرة (0°) — يمكنك الآن المشي على القاع من عند رأس المريض ✅';
+    });
+
+    btnPatientStart.addEventListener('click', () => {
+      resetToPatientStart();
+      statusBox.innerHTML = 'تمت العودة لنقطة البداية عند رأس المريض وطاولة اللارنغوسكوب.';
     });
 
     function parseMPUString(line) {
@@ -283,7 +290,7 @@
         await serialPort.open({ baudRate: 115200 });
         btnConnectSerial.textContent = 'متصل ✅';
         btnConnectSerial.classList.add('active');
-        statusBox.innerHTML = 'متصل بـ ESP32 — الحركة محددة على الأرض/القاع بحدود آمنة.';
+        statusBox.innerHTML = 'متصل بـ ESP32 — المشي مفعّل على القاع ضمن حدود الغرفة.';
 
         const textDecoder = new TextDecoderStream();
         const readableStreamClosed = serialPort.readable.pipeTo(textDecoder.writable);
@@ -308,23 +315,16 @@
       }
     });
 
-    btnFloorView.addEventListener('click', () => {
-      floorViewEnabled = !floorViewEnabled;
-      btnFloorView.textContent = floorViewEnabled ? 'وضع: أرض / قاع' : 'وضع: وسط';
-      btnFloorView.classList.toggle('active', floorViewEnabled);
-      applyCameraPreset();
+    btnSim.addEventListener('click', () => {
+      simMpuEnabled = !simMpuEnabled;
+      btnSim.textContent = simMpuEnabled ? 'محاكي 6050: شغال' : 'محاكي 6050: متوقف';
+      btnSim.classList.toggle('active', simMpuEnabled);
     });
 
     btnLockYaw.addEventListener('click', () => {
       lockYawEnabled = !lockYawEnabled;
       btnLockYaw.textContent = lockYawEnabled ? 'تثبيت Yaw: نعم' : 'تثبيت Yaw: لا';
       btnLockYaw.classList.toggle('active', lockYawEnabled);
-    });
-
-    btnSim.addEventListener('click', () => {
-      simMpuEnabled = !simMpuEnabled;
-      btnSim.textContent = simMpuEnabled ? 'محاكي 6050: شغال' : 'محاكي 6050: متوقف';
-      btnSim.classList.toggle('active', simMpuEnabled);
     });
 
     btnLightMode.addEventListener('click', () => {
@@ -341,14 +341,13 @@
       btnLightMode.classList.toggle('active', brightLightMode);
     });
 
-    floorHeightInput.addEventListener('input', () => {
-      floorY = parseFloat(floorHeightInput.value);
-      applyCameraPreset();
-    });
-
-    camDepthInput.addEventListener('input', () => {
-      camDepthOffset = parseFloat(camDepthInput.value);
-      applyCameraPreset();
+    startXSlider.addEventListener('input', resetToPatientStart);
+    startZSlider.addEventListener('input', resetToPatientStart);
+    floorYSlider.addEventListener('input', () => {
+      const floorY = parseFloat(floorYSlider.value);
+      camera.position.y = floorY;
+      controls.target.y = floorY - 0.12;
+      controls.update();
     });
 
     lightPowerInput.addEventListener('input', () => {
@@ -390,8 +389,8 @@
       const center = scaledBox.getCenter(new THREE.Vector3());
       object.position.sub(center);
 
-      modelRig.add(object);
-      applyCameraPreset();
+      modelGroup.add(object);
+      resetToPatientStart();
     }
 
     const mtlLoader = new MTLLoader();
@@ -405,7 +404,7 @@
           './untitled.obj',
           (object) => {
             prepareAndCenterModel(object);
-            statusBox.innerHTML = 'تم تحميل المجسم ✅ الكاميرا مضبوطة على الأرض/القاع.';
+            statusBox.innerHTML = 'تم تحميل المجسم ✅ اضبط بداية رأس المريض واضغط معايرة (0°).';
           },
           undefined,
           () => {
@@ -420,7 +419,7 @@
           './untitled.obj',
           (object) => {
             prepareAndCenterModel(object);
-            statusBox.innerHTML = 'تم تحميل untitled.obj ✅ الكاميرا مضبوطة على الأرض/القاع.';
+            statusBox.innerHTML = 'تم تحميل untitled.obj ✅ اضبط بداية رأس المريض واضغط معايرة (0°).';
           },
           undefined,
           () => {
@@ -441,39 +440,52 @@
     function animate() {
       requestAnimationFrame(animate);
       const t = clock.getElapsedTime();
-      const maxTilt = parseFloat(maxTiltInput.value);
 
       let targetPitch = rawPitch - offsetPitch;
       let targetRoll  = rawRoll - offsetRoll;
-      let targetYaw   = lockYawEnabled ? 0 : (rawYaw - offsetYaw);
 
       if (simMpuEnabled) {
-        targetPitch = Math.sin(t * 1.0) * (maxTilt * 0.6);
-        targetRoll  = Math.cos(t * 0.8) * (maxTilt * 0.6);
-        targetYaw   = lockYawEnabled ? 0 : Math.sin(t * 0.5) * (maxTilt * 0.6);
+        targetPitch = Math.sin(t * 1.0) * 8;
+        targetRoll  = Math.cos(t * 0.8) * 8;
       }
 
-      // تقييد الزوايا لمنع الصعود للسقف أو الانقلاب
-      targetPitch = THREE.MathUtils.clamp(targetPitch, -maxTilt, maxTilt);
-      targetRoll  = THREE.MathUtils.clamp(targetRoll,  -maxTilt, maxTilt);
-      targetYaw   = THREE.MathUtils.clamp(targetYaw,   -maxTilt, maxTilt);
+      // منطقة ميتة صغيرة (Deadzone) لمنع الحركة العشوائية عند الثبات
+      if (Math.abs(targetPitch) < 1.5) targetPitch = 0;
+      if (Math.abs(targetRoll)  < 1.5) targetRoll  = 0;
 
-      const weight = parseFloat(weightSlider.value);
-      smoothPitch += (targetPitch - smoothPitch) * weight;
-      smoothRoll  += (targetRoll  - smoothRoll)  * weight;
-      smoothYaw   += (targetYaw   - smoothYaw)   * weight;
+      // تنعيم ثقيل للزوايا
+      smoothPitch += (targetPitch - smoothPitch) * 0.08;
+      smoothRoll  += (targetRoll  - smoothRoll)  * 0.08;
 
-      // تقييد حركة الميلان بحيث تميل للأسفل/الأرض ولا تصعد للسقف بشكل مفرط
-      const pitchRad = THREE.MathUtils.degToRad(Math.max(-maxTilt * 0.4, smoothPitch));
-      const rollRad  = THREE.MathUtils.degToRad(smoothRoll);
-      const yawRad   = THREE.MathUtils.degToRad(smoothYaw);
+      // تحويل الإمالة إلى مشي على القاع (X و Z) بثقل
+      const walkSpeed = parseFloat(speedSlider.value);
+      const roomLimit = parseFloat(roomLimitSlider.value);
+      const floorY = parseFloat(floorYSlider.value);
 
-      modelRig.rotation.x = pitchRad;
-      modelRig.rotation.z = rollRad;
-      modelRig.rotation.y = yawRad;
+      walkerX += (smoothRoll / 25) * walkSpeed;
+      walkerZ += (smoothPitch / 25) * walkSpeed;
+
+      // حصر المشي داخل حدود الغرفة فقط (منع الخروج خارج الغرفة)
+      walkerX = THREE.MathUtils.clamp(walkerX, -roomLimit, roomLimit);
+      walkerZ = THREE.MathUtils.clamp(walkerZ, -roomLimit, roomLimit);
+
+      const prevX = camera.position.x;
+      const prevZ = camera.position.z;
+
+      camera.position.x = walkerX;
+      camera.position.y = floorY;
+      camera.position.z = walkerZ;
+
+      controls.target.x += (walkerX - prevX);
+      controls.target.z += (walkerZ - prevZ);
+      controls.target.y = floorY - 0.12;
+
+      insidePointLight.position.set(walkerX, floorY + 0.35, walkerZ);
+      insideSpotLight.position.set(walkerX, floorY + 0.35, walkerZ);
+      insideSpotLight.target.position.set(walkerX, floorY - 0.25, walkerZ - 1.8);
 
       mpuReadout.textContent =
-        `Pitch: ${smoothPitch.toFixed(1)}° | Roll: ${smoothRoll.toFixed(1)}° | Yaw: ${smoothYaw.toFixed(1)}°`;
+        `X: ${walkerX.toFixed(2)} | Z: ${walkerZ.toFixed(2)} | Pitch: ${smoothPitch.toFixed(1)}° | Roll: ${smoothRoll.toFixed(1)}°`;
 
       controls.update();
       renderer.render(scene, camera);
