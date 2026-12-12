@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي MPU-6050 + ESP32 — كاميرا داخل المجسم وإضاءة واضحة</title>
+  <title>محاكي MPU-6050 + ESP32 — حركة على الأرض / القاع</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -24,7 +24,7 @@
       border: 1px solid rgba(148, 163, 184, 0.3);
       border-radius: 12px;
       padding: 12px 14px;
-      width: 310px;
+      width: 320px;
       max-height: calc(100vh - 24px);
       overflow-y: auto;
       backdrop-filter: blur(8px);
@@ -60,7 +60,7 @@
       color: #ffffff;
     }
     input[type="range"] {
-      width: 125px;
+      width: 118px;
       accent-color: #38bdf8;
     }
     .mpu-box {
@@ -87,44 +87,50 @@
 </head>
 <body>
   <div class="panel">
-    <h3>MPU-6050 عبر ESP32 + كاميرا داخلية</h3>
+    <h3>MPU-6050 عبر ESP32 — مستوى الأرض / القاع</h3>
 
     <div class="row">
       <button id="btnConnectSerial">ربط ESP32 عبر الكيبل</button>
+      <button id="btnZeroCal" class="active">معايرة (0°)</button>
     </div>
 
     <div class="row">
-      <button id="btnCamMode" class="active">الكاميرا: داخل المجسم</button>
-      <button id="btnSim" class="active">محاكي 6050: شغال</button>
+      <button id="btnFloorView" class="active">وضع: أرض / قاع</button>
+      <button id="btnLockYaw" class="active">تثبيت Yaw: نعم</button>
     </div>
 
     <div class="row">
+      <button id="btnSim">محاكي 6050: متوقف</button>
       <button id="btnLightMode" class="active">الإضاءة: ساطعة</button>
-      <button id="btnReset">تصفير</button>
     </div>
 
     <div class="row">
-      <label for="camDepth">عمق الكاميرا بالداخل</label>
+      <label for="floorHeight">ارتفاع الكاميرا (قاع/أرض)</label>
+      <input id="floorHeight" type="range" min="-1.0" max="0.6" step="0.05" value="-0.55" />
+    </div>
+
+    <div class="row">
+      <label for="camDepth">عمق النظر للأمام/للخلف</label>
       <input id="camDepth" type="range" min="-1.2" max="1.2" step="0.05" value="0" />
     </div>
 
     <div class="row">
+      <label for="maxTilt">أقصى زاوية ميل (حد الحركة)</label>
+      <input id="maxTilt" type="range" min="3" max="25" step="1" value="10" />
+    </div>
+
+    <div class="row">
+      <label for="weightSlider">ثقل الحركة (نعومة)</label>
+      <input id="weightSlider" type="range" min="0.02" max="0.2" step="0.01" value="0.06" />
+    </div>
+
+    <div class="row">
       <label for="lightPower">قوة الإضاءة الداخلية</label>
-      <input id="lightPower" type="range" min="1" max="15" step="0.5" value="7.5" />
-    </div>
-
-    <div class="row">
-      <label for="pitchManual">تعديل Pitch يدوي</label>
-      <input id="pitchManual" type="range" min="-60" max="60" step="1" value="0" />
-    </div>
-
-    <div class="row">
-      <label for="rollManual">تعديل Roll يدوي</label>
-      <input id="rollManual" type="range" min="-60" max="60" step="1" value="0" />
+      <input id="lightPower" type="range" min="1" max="15" step="0.5" value="8.0" />
     </div>
 
     <div class="mpu-box" id="mpuReadout">
-      ESP32 / MPU-6050: Pitch: 0.0° | Roll: 0.0° | Yaw: 0.0°
+      Pitch: 0.0° | Roll: 0.0° | Yaw: 0.0°
     </div>
 
     <div class="status" id="statusBox">
@@ -179,8 +185,8 @@
     const modelRig = new THREE.Group();
     scene.add(modelRig);
 
-    const insidePointLight = new THREE.PointLight(0xfffbeb, 7.5, 18, 1.0);
-    const insideSpotLight = new THREE.SpotLight(0xffffff, 10.0, 20, Math.PI / 3, 0.45, 1.0);
+    const insidePointLight = new THREE.PointLight(0xfffbeb, 8.0, 18, 1.0);
+    const insideSpotLight = new THREE.SpotLight(0xffffff, 10.5, 20, Math.PI / 3, 0.45, 1.0);
     insidePointLight.add(insideSpotLight);
     insidePointLight.add(insideSpotLight.target);
     modelRig.add(insidePointLight);
@@ -188,34 +194,71 @@
     const statusBox = document.getElementById('statusBox');
     const mpuReadout = document.getElementById('mpuReadout');
     const btnConnectSerial = document.getElementById('btnConnectSerial');
-    const btnCamMode = document.getElementById('btnCamMode');
+    const btnZeroCal = document.getElementById('btnZeroCal');
+    const btnFloorView = document.getElementById('btnFloorView');
+    const btnLockYaw = document.getElementById('btnLockYaw');
     const btnSim = document.getElementById('btnSim');
     const btnLightMode = document.getElementById('btnLightMode');
-    const btnReset = document.getElementById('btnReset');
+    const floorHeightInput = document.getElementById('floorHeight');
     const camDepthInput = document.getElementById('camDepth');
+    const maxTiltInput = document.getElementById('maxTilt');
+    const weightSlider = document.getElementById('weightSlider');
     const lightPowerInput = document.getElementById('lightPower');
-    const pitchManualInput = document.getElementById('pitchManual');
-    const rollManualInput = document.getElementById('rollManual');
 
-    let insideCameraMode = true;
-    let simMpuEnabled = true;
+    let floorViewEnabled = true;
+    let lockYawEnabled = true;
+    let simMpuEnabled = false;
     let brightLightMode = true;
-    let camDepthOffset = 0;
-    let manualPitchDeg = 0;
-    let manualRollDeg = 0;
 
-    let livePitchDeg = 0;
-    let liveRollDeg = 0;
-    let liveYawDeg = 0;
+    let floorY = parseFloat(floorHeightInput.value);
+    let camDepthOffset = 0;
+
+    let rawPitch = 0, rawRoll = 0, rawYaw = 0;
+    let offsetPitch = 0, offsetRoll = 0, offsetYaw = 0;
+    let hasCalibratedOnce = false;
+
+    let smoothPitch = 0;
+    let smoothRoll = 0;
+    let smoothYaw = 0;
+
+    function applyCameraPreset() {
+      if (floorViewEnabled) {
+        // الكاميرا قريبة من الأرض / القاع وتنظر بميل طفيف نحو الأرضية
+        camera.position.set(0, floorY, camDepthOffset);
+        controls.target.set(0, floorY - 0.25, camDepthOffset - 1.6);
+      } else {
+        camera.position.set(0, 0.2, camDepthOffset);
+        controls.target.set(0, -0.1, camDepthOffset - 1.5);
+      }
+      insidePointLight.position.set(0, floorY + 0.35, camDepthOffset);
+      insideSpotLight.position.set(0, floorY + 0.35, camDepthOffset);
+      insideSpotLight.target.position.set(0, floorY - 0.3, camDepthOffset - 2.2);
+      controls.update();
+    }
 
     window.updateMPUFromESP32 = function (pitch, roll, yaw = 0) {
       simMpuEnabled = false;
-      btnSim.textContent = 'محاكي 6050: ESP32 مباشر';
+      btnSim.textContent = 'محاكي 6050: متوقف';
       btnSim.classList.remove('active');
-      livePitchDeg = Number(pitch) || 0;
-      liveRollDeg = Number(roll) || 0;
-      liveYawDeg = Number(yaw) || 0;
+
+      rawPitch = Number(pitch) || 0;
+      rawRoll = Number(roll) || 0;
+      rawYaw = Number(yaw) || 0;
+
+      if (!hasCalibratedOnce) {
+        offsetPitch = rawPitch;
+        offsetRoll = rawRoll;
+        offsetYaw = rawYaw;
+        hasCalibratedOnce = true;
+      }
     };
+
+    btnZeroCal.addEventListener('click', () => {
+      offsetPitch = rawPitch;
+      offsetRoll = rawRoll;
+      offsetYaw = rawYaw;
+      statusBox.innerHTML = 'تمت معايرة الوضع الحالي كـ (0°) على مستوى الأرض/القاع ✅';
+    });
 
     function parseMPUString(line) {
       const pMatch = line.match(/P:([-\d.]+)/i);
@@ -238,9 +281,9 @@
       try {
         const serialPort = await navigator.serial.requestPort();
         await serialPort.open({ baudRate: 115200 });
-        btnConnectSerial.textContent = 'متصل عبر الكيبل ✅';
+        btnConnectSerial.textContent = 'متصل ✅';
         btnConnectSerial.classList.add('active');
-        statusBox.innerHTML = 'تم الاتصال بـ ESP32 عبر الكيبل وجاري استقبال حركة MPU-6050.';
+        statusBox.innerHTML = 'متصل بـ ESP32 — الحركة محددة على الأرض/القاع بحدود آمنة.';
 
         const textDecoder = new TextDecoderStream();
         const readableStreamClosed = serialPort.readable.pipeTo(textDecoder.writable);
@@ -265,25 +308,17 @@
       }
     });
 
-    function applyCameraPreset() {
-      if (insideCameraMode) {
-        camera.position.set(0, 0, camDepthOffset);
-        controls.target.set(0, 0, camDepthOffset - 1.5);
-      } else {
-        camera.position.set(0, 0.8, 3.6);
-        controls.target.set(0, 0, 0);
-      }
-      insidePointLight.position.set(0, 0, camDepthOffset);
-      insideSpotLight.position.set(0, 0, camDepthOffset);
-      insideSpotLight.target.position.set(0, 0, camDepthOffset - 2.5);
-      controls.update();
-    }
-
-    btnCamMode.addEventListener('click', () => {
-      insideCameraMode = !insideCameraMode;
-      btnCamMode.textContent = insideCameraMode ? 'الكاميرا: داخل المجسم' : 'الكاميرا: خارج المجسم';
-      btnCamMode.classList.toggle('active', insideCameraMode);
+    btnFloorView.addEventListener('click', () => {
+      floorViewEnabled = !floorViewEnabled;
+      btnFloorView.textContent = floorViewEnabled ? 'وضع: أرض / قاع' : 'وضع: وسط';
+      btnFloorView.classList.toggle('active', floorViewEnabled);
       applyCameraPreset();
+    });
+
+    btnLockYaw.addEventListener('click', () => {
+      lockYawEnabled = !lockYawEnabled;
+      btnLockYaw.textContent = lockYawEnabled ? 'تثبيت Yaw: نعم' : 'تثبيت Yaw: لا';
+      btnLockYaw.classList.toggle('active', lockYawEnabled);
     });
 
     btnSim.addEventListener('click', () => {
@@ -306,17 +341,8 @@
       btnLightMode.classList.toggle('active', brightLightMode);
     });
 
-    btnReset.addEventListener('click', () => {
-      manualPitchDeg = 0;
-      manualRollDeg = 0;
-      livePitchDeg = 0;
-      liveRollDeg = 0;
-      liveYawDeg = 0;
-      camDepthOffset = 0;
-      pitchManualInput.value = 0;
-      rollManualInput.value = 0;
-      camDepthInput.value = 0;
-      modelRig.rotation.set(0, 0, 0);
+    floorHeightInput.addEventListener('input', () => {
+      floorY = parseFloat(floorHeightInput.value);
       applyCameraPreset();
     });
 
@@ -329,14 +355,6 @@
       const p = parseFloat(lightPowerInput.value);
       insidePointLight.intensity = p;
       insideSpotLight.intensity = p * 1.3;
-    });
-
-    pitchManualInput.addEventListener('input', () => {
-      manualPitchDeg = parseFloat(pitchManualInput.value);
-    });
-
-    rollManualInput.addEventListener('input', () => {
-      manualRollDeg = parseFloat(rollManualInput.value);
     });
 
     function prepareAndCenterModel(object) {
@@ -387,7 +405,7 @@
           './untitled.obj',
           (object) => {
             prepareAndCenterModel(object);
-            statusBox.innerHTML = 'تم تحميل المجسم ✅ الكاميرا داخل المجسم والإضاءة مفعّلة.';
+            statusBox.innerHTML = 'تم تحميل المجسم ✅ الكاميرا مضبوطة على الأرض/القاع.';
           },
           undefined,
           () => {
@@ -402,7 +420,7 @@
           './untitled.obj',
           (object) => {
             prepareAndCenterModel(object);
-            statusBox.innerHTML = 'تم تحميل untitled.obj ✅ الكاميرا داخل المجسم والإضاءة مفعّلة.';
+            statusBox.innerHTML = 'تم تحميل untitled.obj ✅ الكاميرا مضبوطة على الأرض/القاع.';
           },
           undefined,
           () => {
@@ -423,23 +441,39 @@
     function animate() {
       requestAnimationFrame(animate);
       const t = clock.getElapsedTime();
+      const maxTilt = parseFloat(maxTiltInput.value);
+
+      let targetPitch = rawPitch - offsetPitch;
+      let targetRoll  = rawRoll - offsetRoll;
+      let targetYaw   = lockYawEnabled ? 0 : (rawYaw - offsetYaw);
 
       if (simMpuEnabled) {
-        livePitchDeg = Math.sin(t * 1.4) * 14;
-        liveRollDeg = Math.cos(t * 1.1) * 14;
-        liveYawDeg = Math.sin(t * 0.7) * 20;
+        targetPitch = Math.sin(t * 1.0) * (maxTilt * 0.6);
+        targetRoll  = Math.cos(t * 0.8) * (maxTilt * 0.6);
+        targetYaw   = lockYawEnabled ? 0 : Math.sin(t * 0.5) * (maxTilt * 0.6);
       }
 
-      const finalPitchDeg = livePitchDeg + manualPitchDeg;
-      const finalRollDeg = liveRollDeg + manualRollDeg;
-      const finalYawDeg = liveYawDeg;
+      // تقييد الزوايا لمنع الصعود للسقف أو الانقلاب
+      targetPitch = THREE.MathUtils.clamp(targetPitch, -maxTilt, maxTilt);
+      targetRoll  = THREE.MathUtils.clamp(targetRoll,  -maxTilt, maxTilt);
+      targetYaw   = THREE.MathUtils.clamp(targetYaw,   -maxTilt, maxTilt);
 
-      modelRig.rotation.x = THREE.MathUtils.degToRad(finalPitchDeg);
-      modelRig.rotation.z = THREE.MathUtils.degToRad(finalRollDeg);
-      modelRig.rotation.y = THREE.MathUtils.degToRad(finalYawDeg);
+      const weight = parseFloat(weightSlider.value);
+      smoothPitch += (targetPitch - smoothPitch) * weight;
+      smoothRoll  += (targetRoll  - smoothRoll)  * weight;
+      smoothYaw   += (targetYaw   - smoothYaw)   * weight;
+
+      // تقييد حركة الميلان بحيث تميل للأسفل/الأرض ولا تصعد للسقف بشكل مفرط
+      const pitchRad = THREE.MathUtils.degToRad(Math.max(-maxTilt * 0.4, smoothPitch));
+      const rollRad  = THREE.MathUtils.degToRad(smoothRoll);
+      const yawRad   = THREE.MathUtils.degToRad(smoothYaw);
+
+      modelRig.rotation.x = pitchRad;
+      modelRig.rotation.z = rollRad;
+      modelRig.rotation.y = yawRad;
 
       mpuReadout.textContent =
-        `ESP32 / MPU-6050: Pitch: ${finalPitchDeg.toFixed(1)}° | Roll: ${finalRollDeg.toFixed(1)}° | Yaw: ${finalYawDeg.toFixed(1)}°`;
+        `Pitch: ${smoothPitch.toFixed(1)}° | Roll: ${smoothRoll.toFixed(1)}° | Yaw: ${smoothYaw.toFixed(1)}°`;
 
       controls.update();
       renderer.render(scene, camera);
