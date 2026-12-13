@@ -8,17 +8,18 @@
     body { margin: 0; overflow: hidden; background: #0f172a; font-family: sans-serif; color: #f8fafc; }
     #hud {
       position: fixed; top: 12px; right: 12px; z-index: 20;
-      background: rgba(15, 23, 42, 0.9); padding: 10px 14px; border-radius: 10px;
+      background: rgba(15, 23, 42, 0.92); padding: 10px 14px; border-radius: 10px;
       border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
-      max-width: 310px;
+      width: 295px;
     }
-    button {
-      padding: 8px 12px; border: none; border-radius: 8px; cursor: pointer;
-      background: #0284c7; color: #fff; font-weight: bold;
+    button, select {
+      padding: 7px 10px; border: none; border-radius: 8px; font-family: inherit;
     }
+    button { cursor: pointer; background: #0284c7; color: #fff; font-weight: bold; }
     button:hover { background: #0369a1; }
+    select { background: #1e293b; color: #f8fafc; border: 1px solid #475569; }
     .line { font-size: 13px; color: #e2e8f0; }
-    .hint { font-size: 12px; color: #94a3b8; line-height: 1.4; }
+    .hint { font-size: 11px; color: #94a3b8; line-height: 1.45; }
   </style>
 </head>
 <body>
@@ -26,11 +27,14 @@
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
     <div id="touchInfo" class="line">حساس اللمس: 0 (غير ممسوك)</div>
-    <div id="targetInfo" class="line">الأداة المحددة: انقر على اللارنغو بالماوس</div>
+    <label class="line" for="partSelect">مجسم اللارنغوسكوب المحدد:</label>
+    <select id="partSelect">
+      <option value="">انقر على اللارنغو أو اختره من القائمة</option>
+    </select>
     <div class="hint">
-      • انقر بالماوس على مجسم اللارنغوسكوب لتحديده.<br>
-      • المشي: WASD أو الأسهم | الدوران: سحب بالماوس.<br>
-      • عند تفعيل حساس اللمس (1) يتحرك اللارنغو مع الحساس.
+      • انقر بالماوس على اللارنغو (داخل الدائرة الزرقاء) لتثبيته.<br>
+      • عند لمس الحساس (touch = 1) يتحرك اللارنغو فقط.<br>
+      • المشي: WASD أو الأسهم | الدوران: سحب بالماوس.
     </div>
   </div>
 
@@ -71,50 +75,57 @@
 
     const statusEl = document.getElementById('status');
     const touchEl = document.getElementById('touchInfo');
-    const targetEl = document.getElementById('targetInfo');
+    const partSelect = document.getElementById('partSelect');
 
     let worldRoot = null;
     let laryngoscope = null;
     let grabbed = false;
-    let grabOffset = new THREE.Vector3();
+    let grabBasePos = new THREE.Vector3();
+    let grabBaseRot = new THREE.Euler();
     let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
+    const meshMap = new Map();
 
-    function selectMeshAsLaryngoscope(mesh) {
-      if (!mesh || !mesh.isMesh) return;
-
-      // توسيط محور الدوران (Pivot) على مركز المجسم المحدد
+    function centerPivotOnMesh(mesh) {
+      if (!mesh || !mesh.geometry || mesh.userData.pivotCentered) return;
       const box = new THREE.Box3().setFromObject(mesh);
       const center = new THREE.Vector3();
       box.getCenter(center);
 
-      if (mesh.geometry && !mesh.userData.pivotCentered) {
-        mesh.geometry.computeBoundingBox();
-        const geomCenter = new THREE.Vector3();
-        mesh.geometry.boundingBox.getCenter(geomCenter);
-        mesh.geometry.translate(-geomCenter.x, -geomCenter.y, -geomCenter.z);
-        mesh.position.copy(center);
-        mesh.userData.pivotCentered = true;
-      }
-
-      laryngoscope = mesh;
-      grabbed = false;
-      targetEl.textContent = `الأداة المحددة: ${mesh.name || 'مجسم اللارنغوسكوب'}`;
+      mesh.geometry.computeBoundingBox();
+      const geomCenter = new THREE.Vector3();
+      mesh.geometry.boundingBox.getCenter(geomCenter);
+      mesh.geometry.translate(-geomCenter.x, -geomCenter.y, -geomCenter.z);
+      mesh.position.copy(center);
+      mesh.userData.pivotCentered = true;
     }
 
-    // تحديد اللارنغوسكوب عند النقر عليه بالماوس
+    function selectTargetMesh(mesh) {
+      if (!mesh || !mesh.isMesh) return;
+      centerPivotOnMesh(mesh);
+      laryngoscope = mesh;
+      grabbed = false;
+      if (mesh.userData.uid) {
+        partSelect.value = mesh.userData.uid;
+      }
+    }
+
+    partSelect.addEventListener('change', () => {
+      const chosen = meshMap.get(partSelect.value);
+      if (chosen) selectTargetMesh(chosen);
+    });
+
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
-    let pointerDownPos = { x: 0, y: 0 };
+    let downX = 0, downY = 0;
 
     renderer.domElement.addEventListener('pointerdown', (e) => {
-      pointerDownPos = { x: e.clientX, y: e.clientY };
+      downX = e.clientX;
+      downY = e.clientY;
     });
 
     renderer.domElement.addEventListener('pointerup', (e) => {
       if (!worldRoot) return;
-      // تجاهل السحب لتدوير الكاميرا، والاعتماد على النقرة الثابتة
-      const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (dist > 6) return;
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -123,7 +134,7 @@
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(worldRoot.children, true);
       if (hits.length > 0 && hits[0].object && hits[0].object.isMesh) {
-        selectMeshAsLaryngoscope(hits[0].object);
+        selectTargetMesh(hits[0].object);
       }
     });
 
@@ -141,10 +152,20 @@
         maxZ: worldBox.max.z - 0.2
       };
 
-      // محاولة التقاط أولي إذا كان مسمى laryngo، وإلا ينتظر نقرك على المجسم
+      partSelect.innerHTML = '<option value="">-- اختر مجسم اللارنغو --</option>';
+      meshMap.clear();
+
+      let idx = 1;
       root.traverse((child) => {
-        if (!laryngoscope && child.isMesh && child.name && child.name.toLowerCase().includes('laryngo')) {
-          selectMeshAsLaryngoscope(child);
+        if (child.isMesh) {
+          const uid = `part_${idx++}`;
+          child.userData.uid = uid;
+          meshMap.set(uid, child);
+
+          const opt = document.createElement('option');
+          opt.value = uid;
+          opt.textContent = child.name ? `${child.name} (${uid})` : `مجسم ${idx - 1}`;
+          partSelect.appendChild(opt);
         }
       });
     }
@@ -160,7 +181,7 @@
       objLoader.load('./untitled.obj', onWorldLoaded);
     });
 
-    // حركة اللاعب (الكاميرا + نقطة النظر) يمين/يسار/أمام/خلف
+    // حركة اللاعب بحرية (يمين/يسار/أمام/خلف)
     const keys = {};
     window.addEventListener('keydown', (e) => { keys[e.code] = true; });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -182,13 +203,13 @@
 
       if (move.lengthSq() > 0) {
         move.normalize().multiplyScalar(speed);
-        const nextCamX = THREE.MathUtils.clamp(camera.position.x + move.x, roomBounds.minX, roomBounds.maxX);
-        const nextCamZ = THREE.MathUtils.clamp(camera.position.z + move.z, roomBounds.minZ, roomBounds.maxZ);
-        const dx = nextCamX - camera.position.x;
-        const dz = nextCamZ - camera.position.z;
+        const nextX = THREE.MathUtils.clamp(camera.position.x + move.x, roomBounds.minX, roomBounds.maxX);
+        const nextZ = THREE.MathUtils.clamp(camera.position.z + move.z, roomBounds.minZ, roomBounds.maxZ);
+        const dx = nextX - camera.position.x;
+        const dz = nextZ - camera.position.z;
 
-        camera.position.x = nextCamX;
-        camera.position.z = nextCamZ;
+        camera.position.x = nextX;
+        camera.position.z = nextZ;
         controls.target.x += dx;
         controls.target.z += dz;
       }
@@ -201,7 +222,8 @@
     function setTouchState(active) {
       if (active && !touchActive && laryngoscope) {
         grabbed = true;
-        grabOffset.copy(laryngoscope.position);
+        grabBasePos.copy(laryngoscope.position);
+        grabBaseRot.copy(laryngoscope.rotation);
       } else if (!active) {
         grabbed = false;
       }
@@ -237,16 +259,14 @@
     function updateGrabbedLaryngoscope() {
       if (!laryngoscope || !grabbed || !touchActive) return;
 
-      const targetX = THREE.MathUtils.clamp(grabOffset.x + rollVal * 0.015, roomBounds.minX, roomBounds.maxX);
-      const targetY = THREE.MathUtils.clamp(grabOffset.y - pitchVal * 0.015, roomBounds.minY, roomBounds.maxY);
-      const targetZ = THREE.MathUtils.clamp(grabOffset.z, roomBounds.minZ, roomBounds.maxZ);
+      const targetX = THREE.MathUtils.clamp(grabBasePos.x + rollVal * 0.015, roomBounds.minX, roomBounds.maxX);
+      const targetY = THREE.MathUtils.clamp(grabBasePos.y - pitchVal * 0.015, roomBounds.minY, roomBounds.maxY);
 
       laryngoscope.position.x = THREE.MathUtils.lerp(laryngoscope.position.x, targetX, 0.22);
       laryngoscope.position.y = THREE.MathUtils.lerp(laryngoscope.position.y, targetY, 0.22);
-      laryngoscope.position.z = THREE.MathUtils.lerp(laryngoscope.position.z, targetZ, 0.22);
 
-      laryngoscope.rotation.z = THREE.MathUtils.clamp(-rollVal * 0.015, -0.9, 0.9);
-      laryngoscope.rotation.x = THREE.MathUtils.clamp(pitchVal * 0.015, -0.9, 0.9);
+      laryngoscope.rotation.x = THREE.MathUtils.clamp(grabBaseRot.x + pitchVal * 0.015, -1.2, 1.2);
+      laryngoscope.rotation.z = THREE.MathUtils.clamp(grabBaseRot.z - rollVal * 0.015, -1.2, 1.2);
     }
 
     function animate() {
