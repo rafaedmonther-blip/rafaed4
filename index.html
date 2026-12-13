@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>غرفة العمليات - محاكاة التنبيب واللارنغوسكوب</title>
+  <title>غرفة العمليات - نظام مفصول بالكامل</title>
   <style>
     body { margin: 0; overflow: hidden; background: #0f172a; font-family: sans-serif; color: #f8fafc; }
     #hud {
       position: fixed; top: 12px; right: 12px; z-index: 20;
       background: rgba(15, 23, 42, 0.92); padding: 10px 14px; border-radius: 10px;
       border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
-      width: 315px;
+      width: 320px;
     }
     button, select {
       padding: 7px 10px; border: none; border-radius: 8px; font-family: inherit;
@@ -26,16 +26,16 @@
   <div id="hud">
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
-    <div id="touchInfo" class="line">حساس اللمس (اللارنغو): 0 (غير ممسوك)</div>
-    <label class="line" for="partSelect">مجسم اللارنغوسكوب (للمس فقط):</label>
+    <div id="touchInfo" class="line">حساس الضغط (اللارنغو): 0 (حر)</div>
+    <div id="motionInfo" class="line">حساس الحركة (المشاهدة): نشط</div>
+    <label class="line" for="partSelect">اختر اللارنغوسكوب للتحكم بضغط اليد:</label>
     <select id="partSelect">
       <option value="">اختر اللارنغوسكوب من القائمة أو انقر عليه</option>
     </select>
     <div class="hint">
-      • حساس اللمس (Touch = 1): يمسك اللارنغوسكوب فقط.<br>
-      • حساس الحركة (Pitch/Roll): يحرك اللاعب فقط بدون تداخل مع اللارنغو.<br>
-      • المشي: WASD أو الأسهم | الدوران: سحب بالماوس.<br>
-      • ضبط مكان المريض: T/G (أعلى/أسفل)، F/H (يسار/يمين)، R/Y (أمام/خلف).
+      • المشي والدوران (WASD + الماوس): للكاميرا فقط.<br>
+      • حساس الضغط (Touch = 1): يمسك اللارنغوسكوب فقط.<br>
+      • ضبط المريض: T/G (ارتفاع)، F/H (عرض)، R/Y (عمق).
     </div>
   </div>
 
@@ -58,7 +58,7 @@
     scene.background = new THREE.Color(0x1b263b);
 
     const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 500);
-    camera.position.set(0, 1.8, 3.2);
+    camera.position.set(0, 1.75, 3.0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -79,222 +79,92 @@
     const partSelect = document.getElementById('partSelect');
 
     let worldRoot = null;
-    const lockedObjects = new Set();
+    const staticLockedItems = new Set();
 
-    function lockObj(obj) {
-      lockedObjects.add(obj);
-      obj.traverse((c) => lockedObjects.add(c));
+    function registerStatic(obj) {
+      staticLockedItems.add(obj);
+      obj.traverse((c) => staticLockedItems.add(c));
     }
 
     // =========================================================
-    // 1. شاشة المونيتور الحية على المونيتور الموجود في الغرفة (untitled.obj)
+    // 1. المريض (Patient) ثابت ككتلة صلبة مناسبة للتنبيب
     // =========================================================
-    const monCanvas = document.createElement('canvas');
-    monCanvas.width = 512;
-    monCanvas.height = 300;
-    const monCtx = monCanvas.getContext('2d');
-    const monTex = new THREE.CanvasTexture(monCanvas);
-    monTex.colorSpace = THREE.SRGBColorSpace;
-
-    let targetMonitorMesh = null;
-
-    function applyLiveMonitorTextureToMesh(mesh) {
-      if (!mesh || !mesh.isMesh) return;
-      if (targetMonitorMesh && targetMonitorMesh.userData.origMaterial) {
-        targetMonitorMesh.material = targetMonitorMesh.userData.origMaterial;
-      }
-      if (!mesh.userData.origMaterial) {
-        mesh.userData.origMaterial = mesh.material;
-      }
-      mesh.material = new THREE.MeshBasicMaterial({ map: monTex });
-      targetMonitorMesh = mesh;
-      lockObj(mesh);
-    }
-
-    function autoBindExistingMonitor(root) {
-      // يبحث عن أقرب سطح/شاشة في موقع المونيتور المعتاد بالغرفة (-1.55, 1.68, -1.85) أو باسم monitor/screen
-      let bestMesh = null;
-      let bestScore = Infinity;
-      const preferredPos = new THREE.Vector3(-1.55, 1.68, -1.85);
-
-      root.traverse((child) => {
-        if (!child.isMesh) return;
-        const name = (child.name || '').toLowerCase();
-        if (name.includes('monitor') || name.includes('screen')) {
-          bestMesh = child;
-          bestScore = -1;
-          return;
-        }
-        if (bestScore >= 0) {
-          const box = new THREE.Box3().setFromObject(child);
-          const center = new THREE.Vector3();
-          const size = new THREE.Vector3();
-          box.getCenter(center);
-          box.getSize(size);
-          const maxDim = Math.max(size.x, size.y, size.z);
-          if (maxDim > 0.2 && maxDim < 2.2) {
-            const dist = center.distanceTo(preferredPos);
-            if (dist < bestScore) {
-              bestScore = dist;
-              bestMesh = child;
-            }
-          }
-        }
-      });
-
-      if (bestMesh) applyLiveMonitorTextureToMesh(bestMesh);
-    }
-
-    function drawMonitor(t) {
-      const hr = Math.round(74 + Math.sin(t * 0.8) * 3);
-      const spo2 = Math.round(99 + Math.sin(t * 0.5) * 0.5);
-      const etco2 = Math.round(36 + Math.cos(t * 0.7) * 2);
-
-      monCtx.fillStyle = '#07111e';
-      monCtx.fillRect(0, 0, monCanvas.width, monCanvas.height);
-
-      monCtx.strokeStyle = '#22c55e';
-      monCtx.lineWidth = 3;
-      monCtx.beginPath();
-      for (let x = 0; x < 310; x++) {
-        const p = ((x / 310) * Math.PI * 6 + t * 4) % (Math.PI * 2);
-        let y = 90;
-        if (p > 1.0 && p < 1.2) y = 42;
-        else if (p >= 1.2 && p < 1.4) y = 138;
-        if (x === 0) monCtx.moveTo(16 + x, y);
-        else monCtx.lineTo(16 + x, y);
-      }
-      monCtx.stroke();
-
-      monCtx.strokeStyle = '#eab308';
-      monCtx.lineWidth = 2.5;
-      monCtx.beginPath();
-      for (let x = 0; x < 310; x++) {
-        const c = (((x / 310) * 4 + t * 0.45) % 1 + 1) % 1;
-        let wy = 235;
-        if (c > 0.15 && c < 0.55) wy = 195;
-        else if (c >= 0.55 && c < 0.65) wy = 235;
-        if (x === 0) monCtx.moveTo(16 + x, wy);
-        else monCtx.lineTo(16 + x, wy);
-      }
-      monCtx.stroke();
-
-      monCtx.fillStyle = '#22c55e';
-      monCtx.font = 'bold 26px monospace';
-      monCtx.fillText(`HR ${hr}`, 342, 72);
-
-      monCtx.fillStyle = '#38bdf8';
-      monCtx.fillText(`SpO2 ${spo2}%`, 342, 142);
-
-      monCtx.fillStyle = '#eab308';
-      monCtx.fillText(`CO2 ${etco2}`, 342, 212);
-
-      monTex.needsUpdate = true;
-    }
-
-    // =========================================================
-    // 2. مريض (Patient) واقعي مناسب للتنبيب الرغامي على الجرباية
-    // =========================================================
-    const patient = new THREE.Group();
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b091, roughness: 0.55, metalness: 0.04 });
+    const patientGroup = new THREE.Group();
+    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b091, roughness: 0.6 });
     const lipMat = new THREE.MeshStandardMaterial({ color: 0xc97a72, roughness: 0.5 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0x2b211d, roughness: 0.85 });
+    const hairMat = new THREE.MeshStandardMaterial({ color: 0x2b211d, roughness: 0.8 });
     const gownMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.55 });
     const blanketMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.75 });
     const pillowMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
 
-    // وسادة مائلة قليلاً لدعم الرأس أثناء التنبيب
-    const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.075, 0.3), pillowMat);
-    pillow.rotation.x = 0.08;
-    pillow.position.set(0, 0.04, -0.78);
-    patient.add(pillow);
+    const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.07, 0.3), pillowMat);
+    pillow.position.set(0, 0.035, -0.76);
+    patientGroup.add(pillow);
 
-    // رأس متجه للأعلى بوضعية مناسبة لمجرى الهواء
-    const headPivot = new THREE.Group();
-    headPivot.position.set(0, 0.145, -0.76);
-    headPivot.rotation.x = 0.14;
+    const headGroup = new THREE.Group();
+    headGroup.position.set(0, 0.14, -0.75);
+    headGroup.rotation.x = 0.12;
 
-    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.112, 24, 20), skinMat);
-    cranium.scale.set(0.92, 1.06, 1.04);
-    headPivot.add(cranium);
+    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.11, 24, 18), skinMat);
+    cranium.scale.set(0.92, 1.06, 1.02);
+    headGroup.add(cranium);
 
-    const hair = new THREE.Mesh(new THREE.SphereGeometry(0.115, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
-    hair.rotation.x = -0.35;
-    hair.position.set(0, 0.006, -0.008);
-    headPivot.add(hair);
+    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.1), skinMat);
+    jaw.position.set(0, -0.04, 0.04);
+    headGroup.add(jaw);
 
-    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.065, 0.11), skinMat);
-    jaw.position.set(0, -0.045, 0.045);
-    headPivot.add(jaw);
+    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.012, 0.02), lipMat);
+    mouth.position.set(0, -0.035, 0.1);
+    headGroup.add(mouth);
 
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.042, 12), skinMat);
-    nose.rotation.x = Math.PI / 2;
-    nose.position.set(0, 0.005, 0.115);
-    headPivot.add(nose);
+    patientGroup.add(headGroup);
 
-    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.014, 0.02), lipMat);
-    mouth.position.set(0, -0.036, 0.105);
-    headPivot.add(mouth);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.1, 14), skinMat);
+    neck.rotation.x = Math.PI / 2;
+    neck.position.set(0, 0.11, -0.62);
+    patientGroup.add(neck);
 
-    patient.add(headPivot);
+    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.44), gownMat);
+    chest.position.set(0, 0.13, -0.34);
+    patientGroup.add(chest);
 
-    // الرقبة
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.058, 0.11, 16), skinMat);
-    neck.rotation.x = Math.PI / 2 - 0.08;
-    neck.position.set(0, 0.12, -0.62);
-    patient.add(neck);
+    const blanket = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.15, 0.7), blanketMat);
+    blanket.position.set(0, 0.12, 0.35);
+    patientGroup.add(blanket);
 
-    // الصدر والبطن والغطاء
-    const pChest = new THREE.Mesh(new THREE.BoxGeometry(0.37, 0.17, 0.46), gownMat);
-    pChest.position.set(0, 0.14, -0.35);
-    patient.add(pChest);
-
-    const pAbdomen = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.155, 0.25), gownMat);
-    pAbdomen.position.set(0, 0.132, -0.01);
-    patient.add(pAbdomen);
-
-    const pBlanket = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.16, 0.72), blanketMat);
-    pBlanket.position.set(0, 0.135, 0.34);
-    patient.add(pBlanket);
-
-    // الذراعان
-    for (const side of [-1, 1]) {
-      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.033, 0.54, 14), skinMat);
-      arm.rotation.x = Math.PI / 2;
-      arm.position.set(side * 0.235, 0.115, -0.31);
-      patient.add(arm);
-
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.034, 0.09), skinMat);
-      palm.position.set(side * 0.235, 0.11, 0.01);
-      patient.add(palm);
-    }
-
-    // الساقان والقدمان
-    for (const side of [-1, 1]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.044, 0.82, 16), gownMat);
-      leg.rotation.x = Math.PI / 2;
-      leg.position.set(side * 0.105, 0.115, 0.48);
-      patient.add(leg);
-
-      const foot = new THREE.Mesh(new THREE.BoxGeometry(0.082, 0.075, 0.18), skinMat);
-      foot.position.set(side * 0.105, 0.13, 0.92);
-      patient.add(foot);
-    }
-
-    patient.position.set(0, 0.9, 0.05);
-    scene.add(patient);
-    lockObj(patient);
+    patientGroup.position.set(0, 0.9, 0.05);
+    scene.add(patientGroup);
+    registerStatic(patientGroup);
 
     // =========================================================
-    // 3. اللارنغوسكوب فقط (يتحكم به حساس اللمس فقط، بدون أي ارتباط بحساس الحركة)
+    // 2. المونيتور (Monitor) كتلة ثابتة لمنع التداخل والتعارض
+    // =========================================================
+    const monitorGroup = new THREE.Group();
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.72, 0.08), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 }));
+    monitorGroup.add(frame);
+
+    const staticScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.02, 0.62),
+      new THREE.MeshBasicMaterial({ color: 0x07111e })
+    );
+    staticScreen.position.z = 0.045;
+    monitorGroup.add(staticScreen);
+
+    monitorGroup.position.set(-1.6, 1.65, -1.8);
+    monitorGroup.rotation.y = 0.35;
+    scene.add(monitorGroup);
+    registerStatic(monitorGroup);
+
+    // =========================================================
+    // 3. اللارنغوسكوب (الهدف الوحيد المسموح لمسه بضغط اليد)
     // =========================================================
     let selectedLaryngo = null;
     let grabbed = false;
     let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
     const itemsById = new Map();
 
-    function selectItem(obj) {
-      if (!obj || lockedObjects.has(obj)) return;
+    function selectLaryngo(obj) {
+      if (!obj || staticLockedItems.has(obj)) return;
       selectedLaryngo = obj;
       grabbed = false;
       if (obj.userData.id) partSelect.value = obj.userData.id;
@@ -302,7 +172,7 @@
 
     partSelect.addEventListener('change', () => {
       const obj = itemsById.get(partSelect.value);
-      if (obj) selectItem(obj);
+      if (obj) selectLaryngo(obj);
     });
 
     const raycaster = new THREE.Raycaster();
@@ -317,42 +187,34 @@
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(worldRoot.children, true);
-      if (hits.length > 0 && !lockedObjects.has(hits[0].object)) {
-        selectItem(hits[0].object);
+      if (hits.length > 0 && !staticLockedItems.has(hits[0].object)) {
+        selectLaryngo(hits[0].object);
       }
     });
 
     function loadScene(root) {
       worldRoot = root;
       scene.add(root);
-      autoBindExistingMonitor(root);
 
       const box = new THREE.Box3().setFromObject(root);
       roomBounds = {
-        minX: box.min.x + 0.2,
-        maxX: box.max.x - 0.2,
-        minY: box.min.y + 0.08,
-        maxY: box.max.y - 0.2,
-        minZ: box.min.z + 0.2,
-        maxZ: box.max.z - 0.2
+        minX: box.min.x + 0.2, maxX: box.max.x - 0.2,
+        minY: box.min.y + 0.08, maxY: box.max.y - 0.2,
+        minZ: box.min.z + 0.2, maxZ: box.max.z - 0.2
       };
-
-      const centerX = (box.min.x + box.max.x) * 0.5;
-      const centerZ = (box.min.z + box.max.z) * 0.5;
-      patient.position.set(centerX, 0.9, centerZ);
 
       partSelect.innerHTML = '<option value="">اختر اللارنغوسكوب من القائمة أو انقر عليه</option>';
       itemsById.clear();
 
       let n = 1;
       root.traverse((child) => {
-        if (child.isMesh && !lockedObjects.has(child)) {
+        if (child.isMesh && !staticLockedItems.has(child)) {
           const id = `obj_${n++}`;
           child.userData.id = id;
           itemsById.set(id, child);
           const opt = document.createElement('option');
           opt.value = id;
-          opt.textContent = child.name || `مجسم ${n - 1}`;
+          opt.textContent = child.name || `مجسم أداة ${n - 1}`;
           partSelect.appendChild(opt);
         }
       });
@@ -369,24 +231,24 @@
     });
 
     // =========================================================
-    // 4. حركة اللاعب (الكيبورد + حساس الحركة pitch/roll فقط، بدون أي تأثير على اللارنغو)
+    // 4. نظام الحركة المستقل: حركة الكاميرا (WASD + الحساس) فقط
     // =========================================================
     const keys = {};
     window.addEventListener('keydown', (e) => {
       keys[e.code] = true;
       const step = 0.08;
-      if (e.code === 'KeyT') patient.position.y += step;
-      if (e.code === 'KeyG') patient.position.y -= step;
-      if (e.code === 'KeyF') patient.position.x -= step;
-      if (e.code === 'KeyH') patient.position.x += step;
-      if (e.code === 'KeyR') patient.position.z -= step;
-      if (e.code === 'KeyY') patient.position.z += step;
+      if (e.code === 'KeyT') patientGroup.position.y += step;
+      if (e.code === 'KeyG') patientGroup.position.y -= step;
+      if (e.code === 'KeyF') patientGroup.position.x -= step;
+      if (e.code === 'KeyH') patientGroup.position.x += step;
+      if (e.code === 'KeyR') patientGroup.position.z -= step;
+      if (e.code === 'KeyY') patientGroup.position.z += step;
     });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
-    let pitch = 0, roll = 0, touch = false;
+    let pitch = 0, roll = 0;
 
-    function movePlayer() {
+    function processCameraMovement() {
       const speed = 0.06;
       const dir = new THREE.Vector3();
       camera.getWorldDirection(dir);
@@ -400,13 +262,14 @@
       if (keys['KeyD'] || keys['ArrowRight']) step.add(right);
       if (keys['KeyA'] || keys['ArrowLeft']) step.sub(right);
 
-      // حساس الحركة يحرك اللاعب فقط (pitch للأمام/الخلف و roll لليمين/اليسار)
+      // حساس الحركة الميكانيكي (Pitch/Roll) يحرك الكاميرا فقط دون لمس اللارنغو
       if (Math.abs(pitch) > 2) step.addScaledVector(dir, -pitch * 0.0022);
       if (Math.abs(roll) > 2) step.addScaledVector(right, roll * 0.0022);
 
       if (step.lengthSq() > 0) {
-        const nx = THREE.MathUtils.clamp(camera.position.x + step.x * (step.length() > speed ? speed / step.length() : 1), roomBounds.minX, roomBounds.maxX);
-        const nz = THREE.MathUtils.clamp(camera.position.z + step.z * (step.length() > speed ? speed / step.length() : 1), roomBounds.minZ, roomBounds.maxZ);
+        const factor = step.length() > speed ? speed / step.length() : 1;
+        const nx = THREE.MathUtils.clamp(camera.position.x + step.x * factor, roomBounds.minX, roomBounds.maxX);
+        const nz = THREE.MathUtils.clamp(camera.position.z + step.z * factor, roomBounds.minZ, roomBounds.maxZ);
         controls.target.x += nx - camera.position.x;
         controls.target.z += nz - camera.position.z;
         camera.position.x = nx;
@@ -414,89 +277,81 @@
       }
     }
 
-    function updateLaryngoTouchOnly() {
+    function processLaryngoTouchCapture() {
       if (!selectedLaryngo || !grabbed) return;
-      // عند القبض باللمس فقط يقترب اللارنغوسكوب قليلاً أمام الكاميرا ولا يتأثر بحساس الحركة
+      // اللارنغوسكوب يلتصق أمام اليد فقط عند تحقق ضغط اللمس الفعلي
       const camDir = new THREE.Vector3();
       camera.getWorldDirection(camDir);
-      const frontPos = new THREE.Vector3().copy(camera.position).addScaledVector(camDir, 0.75);
-      frontPos.y = THREE.MathUtils.clamp(frontPos.y - 0.12, roomBounds.minY, roomBounds.maxY);
-      frontPos.x = THREE.MathUtils.clamp(frontPos.x, roomBounds.minX, roomBounds.maxX);
-      frontPos.z = THREE.MathUtils.clamp(frontPos.z, roomBounds.minZ, roomBounds.maxZ);
+      const targetPos = new THREE.Vector3().copy(camera.position).addScaledVector(camDir, 0.7);
+      targetPos.y = THREE.MathUtils.clamp(targetPos.y - 0.15, roomBounds.minY, roomBounds.maxY);
+      targetPos.x = THREE.MathUtils.clamp(targetPos.x, roomBounds.minX, roomBounds.maxX);
+      targetPos.z = THREE.MathUtils.clamp(targetPos.z, roomBounds.minZ, roomBounds.maxZ);
 
-      selectedLaryngo.position.lerp(frontPos, 0.2);
+      selectedLaryngo.position.lerp(targetPos, 0.25);
     }
 
-    function parseLine(line) {
-      const s = line.trim();
-      if (!s) return null;
-      if (s.includes('P:') && s.includes('R:') && s.includes('T:')) {
+    function parseSensorStream(raw) {
+      const line = raw.trim();
+      if (!line) return null;
+      if (line.includes('P:') && line.includes('R:') && line.includes('T:')) {
         const out = {};
-        for (const p of s.split(',')) {
-          const [k, v] = p.split(':');
-          const num = parseFloat(v);
-          if (!Number.isNaN(num)) {
-            if (k.trim() === 'P') out.pitch = num;
-            if (k.trim() === 'R') out.roll = num;
-            if (k.trim() === 'T') out.touch = Number(num) === 1 ? 1 : 0;
+        for (const part of line.split(',')) {
+          const [k, v] = part.split(':');
+          const val = parseFloat(v);
+          if (!Number.isNaN(val)) {
+            if (k.trim() === 'P') out.pitch = val;
+            if (k.trim() === 'R') out.roll = val;
+            if (k.trim() === 'T') out.touch = Number(val) === 1 ? 1 : 0;
           }
         }
         return out;
       }
-      if (s.startsWith('{')) {
-        try { return JSON.parse(s); } catch (_) { return null; }
-      }
       return null;
     }
 
-    const clock = new THREE.Clock();
-    function loop() {
-      requestAnimationFrame(loop);
-      const t = clock.elapsedTime;
-      drawMonitor(t);
-      pChest.scale.y = 1 + Math.sin(t * 1.5) * 0.04;
-      movePlayer();
+    function animate() {
+      requestAnimationFrame(animate);
+      processCameraMovement();
       controls.update();
-      updateLaryngoTouchOnly();
+      processLaryngoTouchCapture();
       renderer.render(scene, camera);
     }
-    loop();
+    animate();
 
     document.getElementById('connectBtn').addEventListener('click', async () => {
       if (!('serial' in navigator)) {
-        statusEl.textContent = 'الحالة: استخدم Chrome أو Edge';
+        statusEl.textContent = 'الحالة: المتصفح لا يدعم المنافذ التسلسلية';
         return;
       }
       try {
         const port = await navigator.serial.requestPort();
         await port.open({ baudRate: 115200 });
-        statusEl.textContent = 'الحالة: متصل بـ ESP32';
+        statusEl.textContent = 'الحالة: متصل بنجاح';
 
         const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
-        let buf = '';
+        let buffer = '';
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          buf += value;
-          const lines = buf.split('\n');
-          buf = lines.pop();
+          buffer += value;
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
 
           for (const line of lines) {
-            const d = parseLine(line);
-            if (!d) continue;
-            if (typeof d.pitch === 'number') pitch = d.pitch;
-            if (typeof d.roll === 'number') roll = d.roll;
-            if (d.touch !== undefined) {
-              touch = Number(d.touch) === 1;
-              grabbed = touch && !!selectedLaryngo;
+            const data = parseSensorStream(line);
+            if (!data) continue;
+            if (typeof data.pitch === 'number') pitch = data.pitch;
+            if (typeof data.roll === 'number') roll = data.roll;
+            if (data.touch !== undefined) {
+              grabbed = Number(data.touch) === 1 && !!selectedLaryngo;
               touchEl.textContent = grabbed
-                ? 'حساس اللمس (اللارنغو): 1 (ممسوك)'
-                : 'حساس اللمس (اللارنغو): 0 (غير ممسوك)';
+                ? 'حساس الضغط (اللارنغو): 1 (مضبوط باليد)'
+                : 'حساس الضغط (اللارنغو): 0 (حر)';
             }
           }
         }
       } catch (_) {
-        statusEl.textContent = 'الحالة: تعذر الاتصال أو تم الإلغاء';
+        statusEl.textContent = 'الحالة: توقف الاتصال أو أُلغي';
       }
     });
 
