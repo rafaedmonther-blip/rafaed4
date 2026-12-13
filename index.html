@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي MPU-6050 + ESP32 — رأس المريض وطاولة اللارنغوسكوب</title>
+  <title>محاكي MPU-6050 + ESP32 — تحكم سلس داخل الغرفة</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -87,7 +87,7 @@
 </head>
 <body>
   <div class="panel">
-    <h3>MPU-6050 عبر ESP32 — داخل الغرفة</h3>
+    <h3>MPU-6050 عبر ESP32 — تحكم سلس</h3>
 
     <div class="row">
       <button id="btnConnectSerial">ربط ESP32 (USB)</button>
@@ -95,33 +95,28 @@
     </div>
 
     <div class="row">
-      <button id="btnFocusHead" class="active">رأس المريض + اللارنغوسكوب</button>
+      <button id="btnResetPos" class="active">إعادة للبداية</button>
       <button id="btnSim">محاكي 6050: متوقف</button>
     </div>
 
     <div class="row">
-      <button id="btnLockYaw" class="active">تثبيت Yaw: نعم</button>
       <button id="btnLightMode" class="active">الإضاءة: ساطعة</button>
+      <button id="btnFreezeMPU">تثبيت الحساس: لا</button>
     </div>
 
     <div class="row">
-      <label for="camYSlider">ارتفاع النظر (قاع/أرض)</label>
-      <input id="camYSlider" type="range" min="-0.8" max="0.8" step="0.05" value="-0.35" />
+      <label for="floorYSlider">ارتفاع الكاميرا عن القاع</label>
+      <input id="floorYSlider" type="range" min="-0.8" max="0.6" step="0.02" value="-0.35" />
     </div>
 
     <div class="row">
-      <label for="camZSlider">عمق الكاميرا بالداخل</label>
-      <input id="camZSlider" type="range" min="-1.0" max="1.2" step="0.05" value="0.25" />
+      <label for="roomLimitSlider">حدود الغرفة (X / Z)</label>
+      <input id="roomLimitSlider" type="range" min="0.3" max="1.2" step="0.05" value="0.75" />
     </div>
 
     <div class="row">
-      <label for="maxAngleSlider">حد الحركة (منع السقف/القاع)</label>
-      <input id="maxAngleSlider" type="range" min="2" max="15" step="1" value="6" />
-    </div>
-
-    <div class="row">
-      <label for="weightSlider">ثقل الحركة (نعومة)</label>
-      <input id="weightSlider" type="range" min="0.02" max="0.15" step="0.01" value="0.05" />
+      <label for="speedSlider">سرعة الحركة وثقلها</label>
+      <input id="speedSlider" type="range" min="0.003" max="0.03" step="0.002" value="0.01" />
     </div>
 
     <div class="row">
@@ -130,7 +125,7 @@
     </div>
 
     <div class="mpu-box" id="mpuReadout">
-      Pitch: 0.0° | Roll: 0.0° | Yaw: 0.0°
+      X: 0.00 | Z: 0.00 | Pitch: 0.0° | Roll: 0.0°
     </div>
 
     <div class="status" id="statusBox">
@@ -156,7 +151,7 @@
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x253042);
 
-    const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.02, 1000);
+    const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.02, 1000);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -167,6 +162,8 @@
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.enableZoom = false;
 
     const hemiLight = new THREE.HemisphereLight(0xffffff, 0x94a3b8, 2.2);
     scene.add(hemiLight);
@@ -182,53 +179,60 @@
     backLight.position.set(0, -3, -6);
     scene.add(backLight);
 
-    const modelRig = new THREE.Group();
-    scene.add(modelRig);
+    const modelGroup = new THREE.Group();
+    scene.add(modelGroup);
 
     const insidePointLight = new THREE.PointLight(0xfffbeb, 8.5, 18, 1.0);
     const insideSpotLight = new THREE.SpotLight(0xffffff, 11.0, 20, Math.PI / 3, 0.45, 1.0);
     insidePointLight.add(insideSpotLight);
     insidePointLight.add(insideSpotLight.target);
-    modelRig.add(insidePointLight);
+    scene.add(insidePointLight);
 
     const statusBox = document.getElementById('statusBox');
     const mpuReadout = document.getElementById('mpuReadout');
     const btnConnectSerial = document.getElementById('btnConnectSerial');
     const btnZeroCal = document.getElementById('btnZeroCal');
-    const btnFocusHead = document.getElementById('btnFocusHead');
+    const btnResetPos = document.getElementById('btnResetPos');
     const btnSim = document.getElementById('btnSim');
-    const btnLockYaw = document.getElementById('btnLockYaw');
     const btnLightMode = document.getElementById('btnLightMode');
-    const camYSlider = document.getElementById('camYSlider');
-    const camZSlider = document.getElementById('camZSlider');
-    const maxAngleSlider = document.getElementById('maxAngleSlider');
-    const weightSlider = document.getElementById('weightSlider');
+    const btnFreezeMPU = document.getElementById('btnFreezeMPU');
+    const floorYSlider = document.getElementById('floorYSlider');
+    const roomLimitSlider = document.getElementById('roomLimitSlider');
+    const speedSlider = document.getElementById('speedSlider');
     const lightPowerInput = document.getElementById('lightPower');
 
     let simMpuEnabled = false;
-    let lockYawEnabled = true;
     let brightLightMode = true;
+    let freezeMPU = false;
 
     let rawPitch = 0, rawRoll = 0, rawYaw = 0;
     let offsetPitch = 0, offsetRoll = 0, offsetYaw = 0;
     let hasCalibratedOnce = false;
 
+    let posX = 0;
+    let posZ = 0.2;
+    let velX = 0;
+    let velZ = 0;
     let smoothPitch = 0;
     let smoothRoll = 0;
-    let smoothYaw = 0;
 
-    function applyCameraView() {
-      const y = parseFloat(camYSlider.value);
-      const z = parseFloat(camZSlider.value);
-      camera.position.set(0, y, z);
-      controls.target.set(0, y - 0.15, z - 1.5);
-      insidePointLight.position.set(0, y + 0.25, z);
-      insideSpotLight.position.set(0, y + 0.25, z);
-      insideSpotLight.target.position.set(0, y - 0.25, z - 2.0);
+    const keys = {};
+    window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+    function resetCameraPose() {
+      posX = 0;
+      posZ = 0.2;
+      velX = 0;
+      velZ = 0;
+      const y = parseFloat(floorYSlider.value);
+      camera.position.set(posX, y, posZ);
+      controls.target.set(posX, y - 0.08, posZ - 1.5);
       controls.update();
     }
 
     window.updateMPUFromESP32 = function (pitch, roll, yaw = 0) {
+      if (freezeMPU) return;
       simMpuEnabled = false;
       btnSim.textContent = 'محاكي 6050: متوقف';
       btnSim.classList.remove('active');
@@ -249,14 +253,18 @@
       offsetPitch = rawPitch;
       offsetRoll = rawRoll;
       offsetYaw = rawYaw;
-      statusBox.innerHTML = 'تمت معايرة (0°) ✅';
+      statusBox.innerHTML = 'تمت معايرة نقطة الصفر (0°) ✅';
     });
 
-    btnFocusHead.addEventListener('click', () => {
-      camYSlider.value = '-0.35';
-      camZSlider.value = '0.25';
-      applyCameraView();
-      statusBox.innerHTML = 'تم ضبط الكاميرا على مستوى القاع باتجاه رأس المريض وطاولة اللارنغوسكوب.';
+    btnResetPos.addEventListener('click', () => {
+      resetCameraPose();
+      statusBox.innerHTML = 'تمت إعادة الموضع إلى نقطة البداية.';
+    });
+
+    btnFreezeMPU.addEventListener('click', () => {
+      freezeMPU = !freezeMPU;
+      btnFreezeMPU.textContent = freezeMPU ? 'تثبيت الحساس: نعم' : 'تثبيت الحساس: لا';
+      btnFreezeMPU.classList.toggle('active', freezeMPU);
     });
 
     function parseMPUString(line) {
@@ -282,7 +290,7 @@
         await serialPort.open({ baudRate: 115200 });
         btnConnectSerial.textContent = 'متصل ✅';
         btnConnectSerial.classList.add('active');
-        statusBox.innerHTML = 'متصل بـ ESP32 عبر الكيبل.';
+        statusBox.innerHTML = 'متصل بـ ESP32 — تحكم سلس مفعّل.';
 
         const textDecoder = new TextDecoderStream();
         const readableStreamClosed = serialPort.readable.pipeTo(textDecoder.writable);
@@ -313,12 +321,6 @@
       btnSim.classList.toggle('active', simMpuEnabled);
     });
 
-    btnLockYaw.addEventListener('click', () => {
-      lockYawEnabled = !lockYawEnabled;
-      btnLockYaw.textContent = lockYawEnabled ? 'تثبيت Yaw: نعم' : 'تثبيت Yaw: لا';
-      btnLockYaw.classList.toggle('active', lockYawEnabled);
-    });
-
     btnLightMode.addEventListener('click', () => {
       brightLightMode = !brightLightMode;
       const mult = brightLightMode ? 1 : 0.4;
@@ -333,8 +335,12 @@
       btnLightMode.classList.toggle('active', brightLightMode);
     });
 
-    camYSlider.addEventListener('input', applyCameraView);
-    camZSlider.addEventListener('input', applyCameraView);
+    floorYSlider.addEventListener('input', () => {
+      const y = parseFloat(floorYSlider.value);
+      camera.position.y = y;
+      controls.target.y = y - 0.08;
+      controls.update();
+    });
 
     lightPowerInput.addEventListener('input', () => {
       const p = parseFloat(lightPowerInput.value);
@@ -375,8 +381,8 @@
       const center = scaledBox.getCenter(new THREE.Vector3());
       object.position.sub(center);
 
-      modelRig.add(object);
-      applyCameraView();
+      modelGroup.add(object);
+      resetCameraPose();
     }
 
     const mtlLoader = new MTLLoader();
@@ -390,7 +396,7 @@
           './untitled.obj',
           (object) => {
             prepareAndCenterModel(object);
-            statusBox.innerHTML = 'تم تحميل المجسم ✅ اضبط الارتفاع والعمق ثم اضغط معايرة (0°).';
+            statusBox.innerHTML = 'تم تحميل المجسم ✅ اضغط "معايرة (0°)" وابدأ التحريك.';
           },
           undefined,
           () => {
@@ -405,7 +411,7 @@
           './untitled.obj',
           (object) => {
             prepareAndCenterModel(object);
-            statusBox.innerHTML = 'تم تحميل untitled.obj ✅ اضبط الارتفاع والعمق ثم اضغط معايرة (0°).';
+            statusBox.innerHTML = 'تم تحميل untitled.obj ✅ اضغط "معايرة (0°)" وابدأ التحريك.';
           },
           undefined,
           () => {
@@ -426,36 +432,60 @@
     function animate() {
       requestAnimationFrame(animate);
       const t = clock.getElapsedTime();
-      const maxAng = parseFloat(maxAngleSlider.value);
 
-      let targetPitch = rawPitch - offsetPitch;
-      let targetRoll  = rawRoll - offsetRoll;
-      let targetYaw   = lockYawEnabled ? 0 : (rawYaw - offsetYaw);
+      let targetPitch = freezeMPU ? 0 : (rawPitch - offsetPitch);
+      let targetRoll  = freezeMPU ? 0 : (rawRoll - offsetRoll);
 
-      if (simMpuEnabled) {
-        targetPitch = Math.sin(t * 1.0) * (maxAng * 0.6);
-        targetRoll  = Math.cos(t * 0.8) * (maxAng * 0.6);
-        targetYaw   = lockYawEnabled ? 0 : Math.sin(t * 0.5) * (maxAng * 0.6);
+      if (simMpuEnabled && !freezeMPU) {
+        targetPitch = Math.sin(t * 0.9) * 8;
+        targetRoll  = Math.cos(t * 0.75) * 8;
       }
 
-      if (Math.abs(targetPitch) < 1.5) targetPitch = 0;
-      if (Math.abs(targetRoll)  < 1.5) targetRoll  = 0;
+      if (Math.abs(targetPitch) < 1.8) targetPitch = 0;
+      if (Math.abs(targetRoll)  < 1.8) targetRoll  = 0;
 
-      targetPitch = THREE.MathUtils.clamp(targetPitch, -maxAng, maxAng);
-      targetRoll  = THREE.MathUtils.clamp(targetRoll,  -maxAng, maxAng);
-      targetYaw   = THREE.MathUtils.clamp(targetYaw,   -maxAng, maxAng);
+      smoothPitch += (targetPitch - smoothPitch) * 0.07;
+      smoothRoll  += (targetRoll  - smoothRoll)  * 0.07;
 
-      const weight = parseFloat(weightSlider.value);
-      smoothPitch += (targetPitch - smoothPitch) * weight;
-      smoothRoll  += (targetRoll  - smoothRoll)  * weight;
-      smoothYaw   += (targetYaw   - smoothYaw)   * weight;
+      const speed = parseFloat(speedSlider.value);
+      const limit = parseFloat(roomLimitSlider.value);
+      const floorY = parseFloat(floorYSlider.value);
 
-      modelRig.rotation.x = THREE.MathUtils.degToRad(smoothPitch);
-      modelRig.rotation.z = THREE.MathUtils.degToRad(smoothRoll);
-      modelRig.rotation.y = THREE.MathUtils.degToRad(smoothYaw);
+      let moveX = (smoothRoll / 25) * speed;
+      let moveZ = (smoothPitch / 25) * speed;
+
+      if (keys['KeyA'] || keys['ArrowLeft'])  moveX -= speed * 0.6;
+      if (keys['KeyD'] || keys['ArrowRight']) moveX += speed * 0.6;
+      if (keys['KeyW'] || keys['ArrowUp'])    moveZ -= speed * 0.6;
+      if (keys['KeyS'] || keys['ArrowDown'])  moveZ += speed * 0.6;
+
+      // قصور ذاتي وثقل طبيعي للحركة
+      velX = velX * 0.88 + moveX;
+      velZ = velZ * 0.88 + moveZ;
+
+      const nextX = THREE.MathUtils.clamp(posX + velX, -limit, limit);
+      const nextZ = THREE.MathUtils.clamp(posZ + velZ, -limit, limit);
+
+      const dx = nextX - posX;
+      const dz = nextZ - posZ;
+
+      posX = nextX;
+      posZ = nextZ;
+
+      camera.position.x = posX;
+      camera.position.y = floorY;
+      camera.position.z = posZ;
+
+      controls.target.x += dx;
+      controls.target.z += dz;
+      controls.target.y = floorY - 0.08;
+
+      insidePointLight.position.set(posX, floorY + 0.3, posZ);
+      insideSpotLight.position.set(posX, floorY + 0.3, posZ);
+      insideSpotLight.target.position.set(posX, floorY - 0.2, posZ - 1.8);
 
       mpuReadout.textContent =
-        `Pitch: ${smoothPitch.toFixed(1)}° | Roll: ${smoothRoll.toFixed(1)}° | Yaw: ${smoothYaw.toFixed(1)}°`;
+        `X: ${posX.toFixed(2)} | Z: ${posZ.toFixed(2)} | Pitch: ${smoothPitch.toFixed(1)}° | Roll: ${smoothRoll.toFixed(1)}°`;
 
       controls.update();
       renderer.render(scene, camera);
