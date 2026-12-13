@@ -17,6 +17,7 @@
     }
     button:hover { background: #0369a1; }
     .line { font-size: 13px; color: #e2e8f0; }
+    .hint { font-size: 12px; color: #94a3b8; }
   </style>
 </head>
 <body>
@@ -24,7 +25,8 @@
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
     <div id="touchInfo" class="line">حساس اللمس: 0 (غير ممسوك)</div>
-    <div id="targetInfo" class="line">الأداة المحددة: جاري تحميل العالم...</div>
+    <div id="targetInfo" class="line">الأداة: جاري التحميل...</div>
+    <div class="hint">المشي: WASD أو الأسهم | الدوران: سحب بالماوس</div>
   </div>
 
   <script type="importmap">
@@ -46,14 +48,15 @@
     scene.background = new THREE.Color(0x1b263b);
 
     const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 500);
-    camera.position.set(0, 2.2, 4.5);
+    camera.position.set(0, 1.8, 3.2);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 1.0, 0);
+    controls.enableDamping = true;
+    controls.target.set(0, 1.0, -0.5);
     controls.update();
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.95));
@@ -66,7 +69,8 @@
     const targetEl = document.getElementById('targetInfo');
 
     let laryngoscope = null;
-    let initialPos = new THREE.Vector3();
+    let grabbed = false;
+    let grabOffset = new THREE.Vector3();
     let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
 
     function selectSinglePieceLaryngoscope(root) {
@@ -75,28 +79,26 @@
         if (child.isMesh) meshes.push(child);
       });
 
-      // 1. البحث بالاسم أولاً (إذا كان مسمى laryngo أو laryngoscope)
       let chosen = meshes.find((m) => m.name && m.name.toLowerCase().includes('laryngo')) || null;
 
-      // 2. إذا لم يحمل اسماً صريحاً، نختار أصغر قطعة مستقلة معقولة الحجم (لأن اللارنغوسكوب أصغر من الغرفة والسرير والجدران)
       if (!chosen && meshes.length > 0) {
         const sized = meshes.map((m) => {
           const box = new THREE.Box3().setFromObject(m);
           const size = new THREE.Vector3();
           box.getSize(size);
-          return { mesh: m, maxDim: Math.max(size.x, size.y, size.z) };
+          const volume = size.x * size.y * size.z;
+          return { mesh: m, volume, maxDim: Math.max(size.x, size.y, size.z) };
         }).filter((item) => item.maxDim > 0.02);
 
-        sized.sort((a, b) => a.maxDim - b.maxDim);
+        sized.sort((a, b) => a.volume - b.volume);
         if (sized.length > 0) chosen = sized[0].mesh;
       }
 
       if (!chosen) {
-        targetEl.textContent = 'الأداة المحددة: لم يُعثر على اللارنغوسكوب';
+        targetEl.textContent = 'الأداة: لم يُعثر على اللارنغوسكوب';
         return;
       }
 
-      // توسيط محور الدوران (Pivot) على مركز قطعة اللارنغوسكوب حتى لا يدور بعيداً عن مكانه
       const box = new THREE.Box3().setFromObject(chosen);
       const center = new THREE.Vector3();
       box.getCenter(center);
@@ -108,49 +110,89 @@
       chosen.position.copy(center);
 
       laryngoscope = chosen;
-      initialPos.copy(laryngoscope.position);
-      targetEl.textContent = `الأداة المحددة: ${chosen.name || 'اللارنغوسكوب (قطعة واحدة)'}`;
+      targetEl.textContent = `الأداة: ${chosen.name || 'اللارنغوسكوب'}`;
 
-      // حساب حدود الغرفة من الكائن الكلي وإبقاء اللارنغوسكوب فوق القاع
       const worldBox = new THREE.Box3().setFromObject(root);
       roomBounds = {
-        minX: worldBox.min.x + 0.15,
-        maxX: worldBox.max.x - 0.15,
+        minX: worldBox.min.x + 0.2,
+        maxX: worldBox.max.x - 0.2,
         minY: worldBox.min.y + 0.08,
-        maxY: worldBox.max.y - 0.15,
-        minZ: worldBox.min.z + 0.15,
-        maxZ: worldBox.max.z - 0.15
+        maxY: worldBox.max.y - 0.2,
+        minZ: worldBox.min.z + 0.2,
+        maxZ: worldBox.max.z - 0.2
       };
-
-      // توجيه الكاميرا نحو موقع اللارنغوسكوب ليسهل رؤيته مباشرة
-      controls.target.copy(initialPos);
-      camera.position.set(initialPos.x, initialPos.y + 0.6, initialPos.z + 1.4);
-      controls.update();
     }
 
-    function loadWorld() {
-      const mtlLoader = new MTLLoader();
-      mtlLoader.load('./untitled.mtl', (materials) => {
-        materials.preload();
-        const objLoader = new OBJLoader();
-        objLoader.setMaterials(materials);
-        objLoader.load('./untitled.obj', (root) => {
-          scene.add(root);
-          selectSinglePieceLaryngoscope(root);
-        });
-      }, undefined, () => {
-        const objLoader = new OBJLoader();
-        objLoader.load('./untitled.obj', (root) => {
-          scene.add(root);
-          selectSinglePieceLaryngoscope(root);
-        });
+    const mtlLoader = new MTLLoader();
+    mtlLoader.load('./untitled.mtl', (materials) => {
+      materials.preload();
+      const objLoader = new OBJLoader();
+      objLoader.setMaterials(materials);
+      objLoader.load('./untitled.obj', (root) => {
+        scene.add(root);
+        selectSinglePieceLaryngoscope(root);
       });
-    }
-    loadWorld();
+    }, undefined, () => {
+      const objLoader = new OBJLoader();
+      objLoader.load('./untitled.obj', (root) => {
+        scene.add(root);
+        selectSinglePieceLaryngoscope(root);
+      });
+    });
 
+    // حركة اللاعب (الكاميرا + نقطة النظر) يمين/يسار/أمام/خلف
+    const keys = {};
+    window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+    function updatePlayerMovement() {
+      const speed = 0.06;
+      const forward = new THREE.Vector3();
+      camera.getWorldDirection(forward);
+      forward.y = 0;
+      if (forward.lengthSq() > 0) forward.normalize();
+
+      const right = new THREE.Vector3().crossVectors(forward, camera.up).normalize();
+      const move = new THREE.Vector3();
+
+      if (keys['KeyW'] || keys['ArrowUp']) move.add(forward);
+      if (keys['KeyS'] || keys['ArrowDown']) move.sub(forward);
+      if (keys['KeyD'] || keys['ArrowRight']) move.add(right);
+      if (keys['KeyA'] || keys['ArrowLeft']) move.sub(right);
+
+      if (move.lengthSq() > 0) {
+        move.normalize().multiplyScalar(speed);
+        const nextCamX = THREE.MathUtils.clamp(camera.position.x + move.x, roomBounds.minX, roomBounds.maxX);
+        const nextCamZ = THREE.MathUtils.clamp(camera.position.z + move.z, roomBounds.minZ, roomBounds.maxZ);
+        const dx = nextCamX - camera.position.x;
+        const dz = nextCamZ - camera.position.z;
+
+        camera.position.x = nextCamX;
+        camera.position.z = nextCamZ;
+        controls.target.x += dx;
+        controls.target.z += dz;
+      }
+    }
+
+    // بيانات الحساسات
     let pitchVal = 0;
     let rollVal = 0;
     let touchActive = false;
+
+    function setTouchState(active) {
+      if (active && !touchActive && laryngoscope) {
+        // لحظة الضغط على حساس اللمس: يلتقط اللارنغوسكوب من مكانه الحالي
+        grabbed = true;
+        grabOffset.copy(laryngoscope.position);
+      } else if (!active) {
+        // عند رفع اليد: يترك اللارنغوسكوب في مكانه واللاعب يكمل حركته بحرية
+        grabbed = false;
+      }
+      touchActive = active;
+      touchEl.textContent = touchActive
+        ? 'حساس اللمس: 1 (ممسوك - تحريك اللارنغو)'
+        : 'حساس اللمس: 0 (غير ممسوك - اللاعب حر)';
+    }
 
     function parseLine(line) {
       const t = line.trim();
@@ -175,14 +217,16 @@
       return null;
     }
 
-    function updateLaryngoscope() {
-      if (!laryngoscope || !touchActive) return;
+    function updateGrabbedLaryngoscope() {
+      if (!laryngoscope || !grabbed || !touchActive) return;
 
-      const targetX = THREE.MathUtils.clamp(initialPos.x + rollVal * 0.015, roomBounds.minX, roomBounds.maxX);
-      const targetY = THREE.MathUtils.clamp(initialPos.y - pitchVal * 0.015, roomBounds.minY, roomBounds.maxY);
+      const targetX = THREE.MathUtils.clamp(grabOffset.x + rollVal * 0.015, roomBounds.minX, roomBounds.maxX);
+      const targetY = THREE.MathUtils.clamp(grabOffset.y - pitchVal * 0.015, roomBounds.minY, roomBounds.maxY);
+      const targetZ = THREE.MathUtils.clamp(grabOffset.z, roomBounds.minZ, roomBounds.maxZ);
 
-      laryngoscope.position.x = THREE.MathUtils.lerp(laryngoscope.position.x, targetX, 0.2);
-      laryngoscope.position.y = THREE.MathUtils.lerp(laryngoscope.position.y, targetY, 0.2);
+      laryngoscope.position.x = THREE.MathUtils.lerp(laryngoscope.position.x, targetX, 0.22);
+      laryngoscope.position.y = THREE.MathUtils.lerp(laryngoscope.position.y, targetY, 0.22);
+      laryngoscope.position.z = THREE.MathUtils.lerp(laryngoscope.position.z, targetZ, 0.22);
 
       laryngoscope.rotation.z = THREE.MathUtils.clamp(-rollVal * 0.015, -0.9, 0.9);
       laryngoscope.rotation.x = THREE.MathUtils.clamp(pitchVal * 0.015, -0.9, 0.9);
@@ -190,8 +234,9 @@
 
     function animate() {
       requestAnimationFrame(animate);
+      updatePlayerMovement();
       controls.update();
-      updateLaryngoscope();
+      updateGrabbedLaryngoscope();
       renderer.render(scene, camera);
     }
     animate();
@@ -224,10 +269,7 @@
             if (typeof parsed.pitch === 'number') pitchVal = parsed.pitch;
             if (typeof parsed.roll === 'number') rollVal = parsed.roll;
             if (parsed.touch !== undefined) {
-              touchActive = Number(parsed.touch) === 1;
-              touchEl.textContent = touchActive
-                ? 'حساس اللمس: 1 (ممسوك - اللارنغوسكوب نشط)'
-                : 'حساس اللمس: 0 (غير ممسوك)';
+              setTouchState(Number(parsed.touch) === 1);
             }
           }
         }
