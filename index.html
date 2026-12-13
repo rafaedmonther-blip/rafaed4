@@ -1,39 +1,246 @@
-import * as THREE from 'three';
-import { GLTFLoader } from 'https://unpkg.com/three@0.160.0/examples/jsm/loaders/GLTFLoader.js';
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>غرفة العمليات - تحكم اللارنغوسكوب</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #0f172a; font-family: sans-serif; color: #f8fafc; }
+    #hud {
+      position: fixed; top: 12px; right: 12px; z-index: 20;
+      background: rgba(15, 23, 42, 0.88); padding: 10px 14px; border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
+    }
+    button {
+      padding: 8px 12px; border: none; border-radius: 8px; cursor: pointer;
+      background: #0284c7; color: #fff; font-weight: bold;
+    }
+    button:hover { background: #0369a1; }
+    .line { font-size: 13px; color: #e2e8f0; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <button id="connectBtn">ربط ESP32 (USB Serial)</button>
+    <div id="status" class="line">الحالة: غير متصل</div>
+    <div id="touchInfo" class="line">حساس اللمس: 0 (غير ممسوك)</div>
+    <div id="targetInfo" class="line">الأداة المحددة: جاري تحميل العالم...</div>
+  </div>
 
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x1e293b);
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
 
-const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
-camera.position.set(0, 2.0, 4.0);
-camera.lookAt(0, 1.0, 0);
+  <script type="module">
+    import * as THREE from 'three';
+    import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+    import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setSize(window.innerWidth, window.innerHeight);
-document.body.appendChild(renderer.domElement);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x1b263b);
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.8));
-const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
-dirLight.position.set(4, 7, 5);
-scene.add(dirLight);
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 500);
+    camera.position.set(0, 2.2, 4.5);
 
-const floorY = 0.0;
-const roomBounds = { minX: -3.0, maxX: 3.0, minY: floorY + 0.15, maxY: 3.0, minZ: -3.0, maxZ: 2.5 };
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
 
-let laryngoscope = null;
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, 1.0, 0);
+    controls.update();
 
-const loader = new GLTFLoader();
-// غيّر اسم الملف إلى ملف غرفة العمليات المصدر من Blender
-loader.load('./operating_room.glb', (gltf) => {
-  scene.add(gltf.scene);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(5, 10, 6);
+    scene.add(dirLight);
 
-  // غيّر الاسم ليتطابق تماماً مع اسم اللارنغوسكوب في Outliner داخل Blender
-  laryngoscope = gltf.scene.getObjectByName('Laryngoscope') || null;
+    const statusEl = document.getElementById('status');
+    const touchEl = document.getElementById('touchInfo');
+    const targetEl = document.getElementById('targetInfo');
 
-  if (!laryngoscope) {
-    console.warn('لم يتم العثور على كائن اللارنغوسكوب بالاسم المحدد، راجع أسماء الكائنات:');
-    gltf.scene.traverse((obj) => {
-      if (obj.name) console.log('-', obj.name);
+    let laryngoscope = null;
+    let initialPos = new THREE.Vector3();
+    let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
+
+    function selectSinglePieceLaryngoscope(root) {
+      const meshes = [];
+      root.traverse((child) => {
+        if (child.isMesh) meshes.push(child);
+      });
+
+      // 1. البحث بالاسم أولاً (إذا كان مسمى laryngo أو laryngoscope)
+      let chosen = meshes.find((m) => m.name && m.name.toLowerCase().includes('laryngo')) || null;
+
+      // 2. إذا لم يحمل اسماً صريحاً، نختار أصغر قطعة مستقلة معقولة الحجم (لأن اللارنغوسكوب أصغر من الغرفة والسرير والجدران)
+      if (!chosen && meshes.length > 0) {
+        const sized = meshes.map((m) => {
+          const box = new THREE.Box3().setFromObject(m);
+          const size = new THREE.Vector3();
+          box.getSize(size);
+          return { mesh: m, maxDim: Math.max(size.x, size.y, size.z) };
+        }).filter((item) => item.maxDim > 0.02);
+
+        sized.sort((a, b) => a.maxDim - b.maxDim);
+        if (sized.length > 0) chosen = sized[0].mesh;
+      }
+
+      if (!chosen) {
+        targetEl.textContent = 'الأداة المحددة: لم يُعثر على اللارنغوسكوب';
+        return;
+      }
+
+      // توسيط محور الدوران (Pivot) على مركز قطعة اللارنغوسكوب حتى لا يدور بعيداً عن مكانه
+      const box = new THREE.Box3().setFromObject(chosen);
+      const center = new THREE.Vector3();
+      box.getCenter(center);
+
+      chosen.geometry.computeBoundingBox();
+      const geomCenter = new THREE.Vector3();
+      chosen.geometry.boundingBox.getCenter(geomCenter);
+      chosen.geometry.translate(-geomCenter.x, -geomCenter.y, -geomCenter.z);
+      chosen.position.copy(center);
+
+      laryngoscope = chosen;
+      initialPos.copy(laryngoscope.position);
+      targetEl.textContent = `الأداة المحددة: ${chosen.name || 'اللارنغوسكوب (قطعة واحدة)'}`;
+
+      // حساب حدود الغرفة من الكائن الكلي وإبقاء اللارنغوسكوب فوق القاع
+      const worldBox = new THREE.Box3().setFromObject(root);
+      roomBounds = {
+        minX: worldBox.min.x + 0.15,
+        maxX: worldBox.max.x - 0.15,
+        minY: worldBox.min.y + 0.08,
+        maxY: worldBox.max.y - 0.15,
+        minZ: worldBox.min.z + 0.15,
+        maxZ: worldBox.max.z - 0.15
+      };
+
+      // توجيه الكاميرا نحو موقع اللارنغوسكوب ليسهل رؤيته مباشرة
+      controls.target.copy(initialPos);
+      camera.position.set(initialPos.x, initialPos.y + 0.6, initialPos.z + 1.4);
+      controls.update();
+    }
+
+    function loadWorld() {
+      const mtlLoader = new MTLLoader();
+      mtlLoader.load('./untitled.mtl', (materials) => {
+        materials.preload();
+        const objLoader = new OBJLoader();
+        objLoader.setMaterials(materials);
+        objLoader.load('./untitled.obj', (root) => {
+          scene.add(root);
+          selectSinglePieceLaryngoscope(root);
+        });
+      }, undefined, () => {
+        const objLoader = new OBJLoader();
+        objLoader.load('./untitled.obj', (root) => {
+          scene.add(root);
+          selectSinglePieceLaryngoscope(root);
+        });
+      });
+    }
+    loadWorld();
+
+    let pitchVal = 0;
+    let rollVal = 0;
+    let touchActive = false;
+
+    function parseLine(line) {
+      const t = line.trim();
+      if (!t) return null;
+
+      if (t.includes('P:') && t.includes('R:') && t.includes('T:')) {
+        const res = {};
+        for (const item of t.split(',')) {
+          const [k, v] = item.split(':');
+          if (!k || v === undefined) continue;
+          const n = parseFloat(v);
+          if (k.trim() === 'P' && !Number.isNaN(n)) res.pitch = n;
+          if (k.trim() === 'R' && !Number.isNaN(n)) res.roll = n;
+          if (k.trim() === 'T' && !Number.isNaN(n)) res.touch = Number(n) === 1 ? 1 : 0;
+        }
+        return res;
+      }
+
+      if (t.startsWith('{')) {
+        try { return JSON.parse(t); } catch (_) { return null; }
+      }
+      return null;
+    }
+
+    function updateLaryngoscope() {
+      if (!laryngoscope || !touchActive) return;
+
+      const targetX = THREE.MathUtils.clamp(initialPos.x + rollVal * 0.015, roomBounds.minX, roomBounds.maxX);
+      const targetY = THREE.MathUtils.clamp(initialPos.y - pitchVal * 0.015, roomBounds.minY, roomBounds.maxY);
+
+      laryngoscope.position.x = THREE.MathUtils.lerp(laryngoscope.position.x, targetX, 0.2);
+      laryngoscope.position.y = THREE.MathUtils.lerp(laryngoscope.position.y, targetY, 0.2);
+
+      laryngoscope.rotation.z = THREE.MathUtils.clamp(-rollVal * 0.015, -0.9, 0.9);
+      laryngoscope.rotation.x = THREE.MathUtils.clamp(pitchVal * 0.015, -0.9, 0.9);
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      controls.update();
+      updateLaryngoscope();
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    document.getElementById('connectBtn').addEventListener('click', async () => {
+      if (!('serial' in navigator)) {
+        statusEl.textContent = 'الحالة: المتصفح لا يدعم Web Serial (استخدم Chrome أو Edge)';
+        return;
+      }
+      try {
+        const port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        statusEl.textContent = 'الحالة: متصل بـ ESP32';
+
+        const decoder = new TextDecoderStream();
+        port.readable.pipeTo(decoder.writable);
+        const reader = decoder.readable.getReader();
+
+        let buf = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += value;
+          const lines = buf.split('\n');
+          buf = lines.pop();
+
+          for (const line of lines) {
+            const parsed = parseLine(line);
+            if (!parsed) continue;
+            if (typeof parsed.pitch === 'number') pitchVal = parsed.pitch;
+            if (typeof parsed.roll === 'number') rollVal = parsed.roll;
+            if (parsed.touch !== undefined) {
+              touchActive = Number(parsed.touch) === 1;
+              touchEl.textContent = touchActive
+                ? 'حساس اللمس: 1 (ممسوك - اللارنغوسكوب نشط)'
+                : 'حساس اللمس: 0 (غير ممسوك)';
+            }
+          }
+        }
+      } catch (_) {
+        statusEl.textContent = 'الحالة: تعذر الاتصال أو تم الإلغاء';
+      }
     });
-  }
-});
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
