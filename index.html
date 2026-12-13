@@ -10,7 +10,7 @@
       position: fixed; top: 12px; right: 12px; z-index: 20;
       background: rgba(15, 23, 42, 0.92); padding: 10px 14px; border-radius: 10px;
       border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
-      width: 310px;
+      width: 315px;
     }
     button, select {
       padding: 7px 10px; border: none; border-radius: 8px; font-family: inherit;
@@ -27,15 +27,15 @@
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
     <div id="touchInfo" class="line">القبض (Touch): 0 (غير ممسوك)</div>
+    <div id="patientPosInfo" class="line">موضع المريض: (0.00, 0.92, 0.05)</div>
     <label class="line" for="partSelect">قطعة اللارنغوسكوب فقط (لارنغو + هاندل):</label>
     <select id="partSelect">
       <option value="">اختر اللارنغوسكوب فقط من القائمة</option>
     </select>
     <div class="hint">
-      • لا يتم التقاط أي مجسم آخر في الغرفة (ولا المريض) غير اللارنغوسكوب.<br>
-      • Touch = 1: يقترب اللارنغو وتظهر يد المخدر ممسكة به.<br>
-      • حركة MPU-6050 تعمل باستمرار وتدور/تحرك اللارنغو مع اليد.<br>
-      • المشي: WASD أو الأسهم | الدوران: سحب بالماوس.
+      • تحريك المريض لضبطه فوق الجرباية: T/G (أعلى/أسفل)، F/H (يسار/يمين)، R/Y (أمام/خلف).<br>
+      • المشي: WASD أو الأسهم | الدوران: سحب بالماوس.<br>
+      • Touch = 1: يقترب اللارنغو وتظهر يد المخدر ممسكة به.
     </div>
   </div>
 
@@ -76,6 +76,7 @@
 
     const statusEl = document.getElementById('status');
     const touchEl = document.getElementById('touchInfo');
+    const patientPosEl = document.getElementById('patientPosInfo');
     const partSelect = document.getElementById('partSelect');
 
     let worldRoot = null;
@@ -309,12 +310,10 @@
     const blanketMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.75 });
     const pillowMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
 
-    // وسادة تحت الرأس
     const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.08, 0.28), pillowMat);
     pillow.position.set(0, 0.04, -0.78);
     patientGroup.add(pillow);
 
-    // الرأس والرقبة
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.115, 24, 20), patientSkinMat);
     head.scale.set(0.92, 1.08, 1.0);
     head.position.set(0, 0.16, -0.76);
@@ -330,7 +329,6 @@
     neck.position.set(0, 0.125, -0.63);
     patientGroup.add(neck);
 
-    // الجذع / الصدر (مع حركة تنفس خفيفة)
     const chestMesh = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.17, 0.46), gownMat);
     chestMesh.position.set(0, 0.145, -0.36);
     patientGroup.add(chestMesh);
@@ -339,12 +337,10 @@
     lowerTorso.position.set(0, 0.135, -0.02);
     patientGroup.add(lowerTorso);
 
-    // غطاء/شرشف خفيف فوق أسفل الجسم والساقين
     const blanket = new THREE.Mesh(new THREE.BoxGeometry(0.39, 0.16, 0.72), blanketMat);
     blanket.position.set(0, 0.135, 0.34);
     patientGroup.add(blanket);
 
-    // الذراعان واليدان
     for (const side of [-1, 1]) {
       const upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.038, 0.28, 14), patientSkinMat);
       upperArm.rotation.x = Math.PI / 2;
@@ -361,7 +357,6 @@
       patientGroup.add(hand);
     }
 
-    // الساقان والقدمان
     for (const side of [-1, 1]) {
       const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.055, 0.42, 16), gownMat);
       thigh.rotation.x = Math.PI / 2;
@@ -378,16 +373,19 @@
       patientGroup.add(foot);
     }
 
-    // وضع المريض مستلقياً على سطح الجرباية
     patientGroup.position.set(0, 0.92, 0.05);
     scene.add(patientGroup);
+
+    function updatePatientLabel() {
+      patientPosEl.textContent = `موضع المريض: (${patientGroup.position.x.toFixed(2)}, ${patientGroup.position.y.toFixed(2)}, ${patientGroup.position.z.toFixed(2)})`;
+    }
+    updatePatientLabel();
 
     function updatePatientBreathing(elapsed) {
       const breath = Math.sin(elapsed * 1.6) * 0.04;
       chestMesh.scale.set(1 + breath * 0.4, 1 + breath, 1);
     }
 
-    // قفل المونيتور وعربة التخدير والشاشات والمريض ضد الالتقاط باللمس
     [patientMonitorMesh, monitorFrame, anesthesiaCart, wallScreenMesh, patientGroup].forEach((obj) => {
       lockedRoomObjects.add(obj);
       obj.traverse((c) => lockedRoomObjects.add(c));
@@ -537,6 +535,12 @@
         maxZ: worldBox.max.z - 0.2
       };
 
+      // محاولة وضع المريض تلقائياً قرب مركز الجرباية إذا كانت أبعاد العالم مختلفة
+      const centerX = (worldBox.min.x + worldBox.max.x) * 0.5;
+      const centerZ = (worldBox.min.z + worldBox.max.z) * 0.5;
+      patientGroup.position.set(centerX, 0.92, centerZ);
+      updatePatientLabel();
+
       partSelect.innerHTML = '<option value="">-- اختر اللارنغو فقط --</option>';
       candidateMap.clear();
 
@@ -566,9 +570,20 @@
       objLoader.load('./untitled.obj', onWorldLoaded);
     });
 
-    // حركة اللاعب بحرية
+    // حركة اللاعب + ضبط موقع المريض
     const keys = {};
-    window.addEventListener('keydown', (e) => { keys[e.code] = true; });
+    window.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+      const step = 0.08;
+      let movedPatient = false;
+      if (e.code === 'KeyT') { patientGroup.position.y += step; movedPatient = true; }
+      if (e.code === 'KeyG') { patientGroup.position.y -= step; movedPatient = true; }
+      if (e.code === 'KeyF') { patientGroup.position.x -= step; movedPatient = true; }
+      if (e.code === 'KeyH') { patientGroup.position.x += step; movedPatient = true; }
+      if (e.code === 'KeyR') { patientGroup.position.z -= step; movedPatient = true; }
+      if (e.code === 'KeyY') { patientGroup.position.z += step; movedPatient = true; }
+      if (movedPatient) updatePatientLabel();
+    });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
     function updatePlayerMovement() {
