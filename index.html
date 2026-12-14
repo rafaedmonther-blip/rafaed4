@@ -10,7 +10,7 @@
       position: fixed; top: 12px; right: 12px; z-index: 20;
       background: rgba(15, 23, 42, 0.92); padding: 10px 14px; border-radius: 10px;
       border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
-      width: 315px;
+      width: 325px;
     }
     button {
       padding: 7px 10px; border: none; border-radius: 8px; font-family: inherit;
@@ -18,6 +18,7 @@
     }
     button:hover { background: #0369a1; }
     .line { font-size: 13px; color: #e2e8f0; }
+    .raw { font-size: 11px; color: #38bdf8; font-family: monospace; word-break: break-all; }
     .hint { font-size: 11px; color: #94a3b8; line-height: 1.45; }
 
     /* شاشة المونيتور الخاصة بالمريض في واجهة التحكم */
@@ -59,9 +60,10 @@
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
     <div id="motionInfo" class="line">حساس الحركة: Pitch 0.0° | Roll 0.0°</div>
+    <div id="rawLine" class="raw">آخر قراءة: ---</div>
     <div class="hint">
-      • وضع الحركة فقط (بدون لمس أو إمساك أي مجسم).<br>
-      • المشي والدوران: حساس الحركة + WASD أو الأسهم + الماوس.
+      • المشي: WASD أو الأسهم + إمالة حساس الحركة (Pitch / Roll).<br>
+      • الدوران والنظر: سحب بالماوس داخل الغرفة.
     </div>
   </div>
 
@@ -106,6 +108,7 @@
 
     const statusEl = document.getElementById('status');
     const motionEl = document.getElementById('motionInfo');
+    const rawLineEl = document.getElementById('rawLine');
 
     // رسم موجة ECG وقراءات المونيتور في الشاشة الخاصة به
     const ecgCanvas = document.getElementById('ecgCanvas');
@@ -295,16 +298,23 @@
       realMonTex.needsUpdate = true;
     }
 
-    let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
+    let roomBounds = null;
 
     function loadScene(root) {
       scene.add(root);
       const box = new THREE.Box3().setFromObject(root);
-      roomBounds = {
-        minX: box.min.x + 0.2, maxX: box.max.x - 0.2,
-        minY: box.min.y + 0.08, maxY: box.max.y - 0.2,
-        minZ: box.min.z + 0.2, maxZ: box.max.z - 0.2
-      };
+      if (!box.isEmpty()) {
+        const spanX = box.max.x - box.min.x;
+        const spanZ = box.max.z - box.min.z;
+        if (spanX > 0.5 && spanZ > 0.5) {
+          roomBounds = {
+            minX: box.min.x + 0.2,
+            maxX: box.max.x - 0.2,
+            minZ: box.min.z + 0.2,
+            maxZ: box.max.z - 0.2
+          };
+        }
+      }
     }
 
     const mtlLoader = new MTLLoader();
@@ -317,7 +327,7 @@
       new OBJLoader().load('./untitled.obj', loadScene);
     });
 
-    // حركة اللاعب بحساس الحركة (Pitch / Roll) + الكيبورد فقط
+    // حركة اللاعب بحساس الحركة (Pitch / Roll) + الكيبورد
     const keys = {};
     window.addEventListener('keydown', (e) => { keys[e.code] = true; });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -325,7 +335,7 @@
     let pitch = 0, roll = 0;
 
     function movePlayer() {
-      const speed = 0.06;
+      const speed = 0.08;
       const dir = new THREE.Vector3();
       camera.getWorldDirection(dir);
       dir.y = 0;
@@ -338,17 +348,29 @@
       if (keys['KeyD'] || keys['ArrowRight']) step.add(right);
       if (keys['KeyA'] || keys['ArrowLeft']) step.sub(right);
 
-      if (Math.abs(pitch) > 2) step.addScaledVector(dir, -pitch * 0.0022);
-      if (Math.abs(roll) > 2) step.addScaledVector(right, roll * 0.0022);
+      if (Math.abs(pitch) > 1.2) step.addScaledVector(dir, -pitch * 0.003);
+      if (Math.abs(roll) > 1.2) step.addScaledVector(right, roll * 0.003);
 
       if (step.lengthSq() > 0) {
-        const factor = step.length() > speed ? speed / step.length() : 1;
-        const nx = THREE.MathUtils.clamp(camera.position.x + step.x * factor, roomBounds.minX, roomBounds.maxX);
-        const nz = THREE.MathUtils.clamp(camera.position.z + step.z * factor, roomBounds.minZ, roomBounds.maxZ);
-        controls.target.x += nx - camera.position.x;
-        controls.target.z += nz - camera.position.z;
+        const len = step.length();
+        const maxStep = Math.max(speed, len > 0.35 ? speed * 1.6 : len);
+        if (len > maxStep) step.multiplyScalar(maxStep / len);
+
+        let nx = camera.position.x + step.x;
+        let nz = camera.position.z + step.z;
+
+        if (roomBounds) {
+          nx = THREE.MathUtils.clamp(nx, roomBounds.minX, roomBounds.maxX);
+          nz = THREE.MathUtils.clamp(nz, roomBounds.minZ, roomBounds.maxZ);
+        }
+
+        const dx = nx - camera.position.x;
+        const dz = nz - camera.position.z;
+
         camera.position.x = nx;
         camera.position.z = nz;
+        controls.target.x += dx;
+        controls.target.z += dz;
       }
     }
 
@@ -356,12 +378,16 @@
       const s = line.trim();
       if (!s) return null;
       const out = {};
-      for (const p of s.split(',')) {
-        const [k, v] = p.split(':');
-        const num = parseFloat(v);
-        if (!Number.isNaN(num)) {
-          if (k.trim() === 'P') out.pitch = num;
-          if (k.trim() === 'R') out.roll = num;
+      const parts = s.split(/[,;\s]+/);
+      for (const p of parts) {
+        const match = p.match(/^(p|pitch|r|roll)\s*[:=]\s*(-?\d+(?:\.\d+)?)$/i);
+        if (match) {
+          const key = match[1].toLowerCase();
+          const val = parseFloat(match[2]);
+          if (!Number.isNaN(val)) {
+            if (key === 'p' || key === 'pitch') out.pitch = val;
+            if (key === 'r' || key === 'roll') out.roll = val;
+          }
         }
       }
       return (typeof out.pitch === 'number' || typeof out.roll === 'number') ? out : null;
@@ -393,11 +419,14 @@
           const { value, done } = await reader.read();
           if (done) break;
           buf += value;
-          const lines = buf.split('\n');
+          const lines = buf.split(/\r?\n/);
           buf = lines.pop();
 
           for (const line of lines) {
-            const d = parseMotionLine(line);
+            const clean = line.trim();
+            if (!clean) continue;
+            rawLineEl.textContent = `آخر قراءة: ${clean}`;
+            const d = parseMotionLine(clean);
             if (!d) continue;
             if (typeof d.pitch === 'number') pitch = d.pitch;
             if (typeof d.roll === 'number') roll = d.roll;
