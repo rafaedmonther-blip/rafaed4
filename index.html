@@ -65,9 +65,9 @@
       <option value="">اختر المجسم المراد التحكم به فقط</option>
     </select>
     <div class="hint">
-      • لا يُلمس أو يُلتقط أي شيء في الغرفة ما عدا القطعة التي تحددها.<br>
-      • المشي والدوران: WASD أو الأسهم + الماوس + حساس الحركة.<br>
-      • حساس اللمس (Touch = 1): يمسك القطعة المحددة فقط.
+- لا يُلمس أو يُلتقط أي شيء في الغرفة ما عدا القطعة التي تحددها.<br>
+- المشي والدوران: WASD أو الأسهم + الماوس + حساس الحركة.<br>
+- حساس اللمس (Touch = 1): يمسك القطعة المحددة فقط.
     </div>
   </div>
 
@@ -94,6 +94,9 @@
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -104,6 +107,7 @@
     scene.add(new THREE.AmbientLight(0xffffff, 0.95));
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
     dirLight.position.set(5, 10, 6);
+    dirLight.castShadow = true;
     scene.add(dirLight);
 
     const statusEl = document.getElementById('status');
@@ -117,15 +121,89 @@
     const spo2Text = document.getElementById('spo2Text');
     const co2Text = document.getElementById('co2Text');
 
+    // كانفاس شاشة المونيتور السريري داخل المونيتور الثلاثي الأبعاد
+    const realMonCanvas = document.createElement('canvas');
+    realMonCanvas.width = 640;
+    realMonCanvas.height = 384;
+    const realMonCtx = realMonCanvas.getContext('2d');
+    const realMonTex = new THREE.CanvasTexture(realMonCanvas);
+    realMonTex.colorSpace = THREE.SRGBColorSpace;
+
+    // مجسم المونيتور الطبي الحقيقي المرتب (هيكل + شاشة + حامل + أزرار)
+    const realMonitorGroup = new THREE.Group();
+    realMonitorGroup.name = 'RealPatientMonitor';
+    realMonitorGroup.position.set(0.18, 2.02, -2.04);
+
+    const lockedMeshes = new Set();
+
+    function lockMesh(mesh) {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      realMonitorGroup.add(mesh);
+      lockedMeshes.add(mesh);
+    }
+
+    // هيكل المونيتور الطبي
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.15 });
+    const bezelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.25 });
+    const metalMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.3, metalness: 0.8 });
+
+    const monChassis = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.78, 0.11), bodyMat);
+    monChassis.position.set(0, 0, -0.055);
+    lockMesh(monChassis);
+
+    // الإطار الأمامي للشاشة
+    const monFrame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.72, 0.025), bezelMat);
+    monFrame.position.set(0, 0, 0.005);
+    lockMesh(monFrame);
+
+    // شاشة المونيتور الحية المدمجة داخل إطار المونيتور
+    const monDisplayScreen = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.08, 0.64),
+      new THREE.MeshBasicMaterial({ map: realMonTex })
+    );
+    monDisplayScreen.position.set(-0.02, 0, 0.019);
+    realMonitorGroup.add(monDisplayScreen);
+    lockedMeshes.add(monDisplayScreen);
+
+    // أزرار التحكم الجانبية على يمين الشاشة داخل المونيتور
+    for (let i = 0; i < 4; i++) {
+      const btn = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.014, 0.014, 0.02, 16),
+        new THREE.MeshStandardMaterial({
+          color: i === 0 ? 0x22c55e : 0x38bdf8,
+          roughness: 0.3,
+          metalness: 0.2
+        })
+      );
+      btn.rotation.x = Math.PI / 2;
+      btn.position.set(0.555, 0.18 - i * 0.11, 0.02);
+      lockMesh(btn);
+    }
+
+    // ذراع وحامل تثبيت المونيتور في مكانه
+    const armJoint = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.09, 24), metalMat);
+    armJoint.position.set(0, 0, -0.12);
+    lockMesh(armJoint);
+
+    const armPole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.42, 24), metalMat);
+    armPole.position.set(0, -0.31, -0.13);
+    lockMesh(armPole);
+
+    scene.add(realMonitorGroup);
+
     function updateMonitorScreen(t) {
       const hr = Math.round(74 + Math.sin(t * 0.8) * 3);
       const spo2 = Math.round(99 + Math.sin(t * 0.5) * 0.5);
       const co2 = Math.round(36 + Math.cos(t * 0.7) * 2);
+      const sys = Math.round(118 + Math.sin(t * 0.4) * 3);
+      const dia = Math.round(76 + Math.cos(t * 0.4) * 2);
 
       hrText.textContent = `HR: ${hr}`;
       spo2Text.textContent = `SpO2: ${spo2}%`;
       co2Text.textContent = `CO2: ${co2}`;
 
+      // تحديث شاشة 2D في الـ HUD
       ecgCtx.fillStyle = '#040b14';
       ecgCtx.fillRect(0, 0, ecgCanvas.width, ecgCanvas.height);
 
@@ -141,6 +219,103 @@
         else ecgCtx.lineTo(x, y);
       }
       ecgCtx.stroke();
+
+      // تحديث شاشة المونيتور الحقيقي داخل الغرفة
+      realMonCtx.fillStyle = '#050d18';
+      realMonCtx.fillRect(0, 0, realMonCanvas.width, realMonCanvas.height);
+
+      // شبكة قياس خفيفة
+      realMonCtx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+      realMonCtx.lineWidth = 1;
+      for (let x = 0; x <= 430; x += 32) {
+        realMonCtx.beginPath(); realMonCtx.moveTo(x, 0); realMonCtx.lineTo(x, realMonCanvas.height); realMonCtx.stroke();
+      }
+      for (let y = 0; y <= realMonCanvas.height; y += 32) {
+        realMonCtx.beginPath(); realMonCtx.moveTo(0, y); realMonCtx.lineTo(430, y); realMonCtx.stroke();
+      }
+
+      // موجة ECG
+      realMonCtx.fillStyle = '#22c55e';
+      realMonCtx.font = 'bold 15px monospace';
+      realMonCtx.fillText('ECG II', 14, 24);
+      realMonCtx.strokeStyle = '#22c55e';
+      realMonCtx.lineWidth = 2.6;
+      realMonCtx.beginPath();
+      for (let x = 0; x < 405; x++) {
+        const p = ((x / 405) * Math.PI * 7 + t * 4.2) % (Math.PI * 2);
+        let spike = 0;
+        if (p > 0.8 && p < 1.0) spike = -8;
+        else if (p >= 1.0 && p < 1.18) spike = -56;
+        else if (p >= 1.18 && p < 1.36) spike = 22;
+        else if (p > 2.0 && p < 2.5) spike = -14;
+        const y = 92 + spike;
+        if (x === 0) realMonCtx.moveTo(14 + x, y);
+        else realMonCtx.lineTo(14 + x, y);
+      }
+      realMonCtx.stroke();
+
+      // موجة SpO2
+      realMonCtx.fillStyle = '#38bdf8';
+      realMonCtx.fillText('PLETH', 14, 162);
+      realMonCtx.strokeStyle = '#38bdf8';
+      realMonCtx.beginPath();
+      for (let x = 0; x < 405; x++) {
+        const c = (((x / 405) * 5 + t * 1.1) % 1 + 1) % 1;
+        const pulse = Math.pow(Math.sin(Math.min(1, c * 1.35) * Math.PI), 2);
+        const y = 230 - pulse * 38;
+        if (x === 0) realMonCtx.moveTo(14 + x, y);
+        else realMonCtx.lineTo(14 + x, y);
+      }
+      realMonCtx.stroke();
+
+      // موجة EtCO2
+      realMonCtx.fillStyle = '#eab308';
+      realMonCtx.fillText('etCO2', 14, 272);
+      realMonCtx.strokeStyle = '#eab308';
+      realMonCtx.beginPath();
+      for (let x = 0; x < 405; x++) {
+        const c = (((x / 405) * 4 + t * 0.55) % 1 + 1) % 1;
+        let wy = 345;
+        if (c > 0.15 && c < 0.52) wy = 300;
+        else if (c >= 0.52 && c < 0.62) wy = 300 + ((c - 0.52) / 0.1) * 45;
+        if (x === 0) realMonCtx.moveTo(14 + x, wy);
+        else realMonCtx.lineTo(14 + x, wy);
+      }
+      realMonCtx.stroke();
+
+      // فاصل القراءات الرقمية اليمنى
+      realMonCtx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+      realMonCtx.lineWidth = 2;
+      realMonCtx.beginPath();
+      realMonCtx.moveTo(435, 0);
+      realMonCtx.lineTo(435, realMonCanvas.height);
+      realMonCtx.stroke();
+
+      realMonCtx.fillStyle = '#22c55e';
+      realMonCtx.font = 'bold 16px sans-serif';
+      realMonCtx.fillText('HR bpm', 450, 32);
+      realMonCtx.font = 'bold 48px monospace';
+      realMonCtx.fillText(`${hr}`, 450, 82);
+
+      realMonCtx.fillStyle = '#38bdf8';
+      realMonCtx.font = 'bold 16px sans-serif';
+      realMonCtx.fillText('SpO2 %', 450, 138);
+      realMonCtx.font = 'bold 42px monospace';
+      realMonCtx.fillText(`${spo2}`, 450, 184);
+
+      realMonCtx.fillStyle = '#eab308';
+      realMonCtx.font = 'bold 16px sans-serif';
+      realMonCtx.fillText('CO2', 450, 238);
+      realMonCtx.font = 'bold 38px monospace';
+      realMonCtx.fillText(`${co2}`, 450, 280);
+
+      realMonCtx.fillStyle = '#f87171';
+      realMonCtx.font = 'bold 15px sans-serif';
+      realMonCtx.fillText('NIBP', 450, 326);
+      realMonCtx.font = 'bold 26px monospace';
+      realMonCtx.fillText(`${sys}/${dia}`, 450, 358);
+
+      realMonTex.needsUpdate = true;
     }
 
     // القطعة الوحيدة المسموح لمسها والتحكم بها
@@ -151,7 +326,7 @@
     const itemsById = new Map();
 
     function selectAllowedTarget(obj) {
-      if (!obj || !obj.isMesh) return;
+      if (!obj || !obj.isMesh || lockedMeshes.has(obj)) return;
       allowedTarget = obj;
       grabbed = false;
       if (obj.userData.id) partSelect.value = obj.userData.id;
@@ -175,7 +350,7 @@
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(worldRoot.children, true);
-      if (hits.length > 0 && hits[0].object && hits[0].object.isMesh) {
+      if (hits.length > 0 && hits[0].object && hits[0].object.isMesh && !lockedMeshes.has(hits[0].object)) {
         selectAllowedTarget(hits[0].object);
       }
     });
@@ -196,7 +371,7 @@
 
       let n = 1;
       root.traverse((child) => {
-        if (child.isMesh) {
+        if (child.isMesh && !lockedMeshes.has(child)) {
           const id = `obj_${n++}`;
           child.userData.id = id;
           itemsById.set(id, child);
