@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>غرفة العمليات - نظام مفصول بالكامل</title>
+  <title>غرفة العمليات - تحكم اللارنغوسكوب</title>
   <style>
     body { margin: 0; overflow: hidden; background: #0f172a; font-family: sans-serif; color: #f8fafc; }
     #hud {
       position: fixed; top: 12px; right: 12px; z-index: 20;
       background: rgba(15, 23, 42, 0.92); padding: 10px 14px; border-radius: 10px;
       border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
-      width: 320px;
+      width: 315px;
     }
     button, select {
       padding: 7px 10px; border: none; border-radius: 8px; font-family: inherit;
@@ -20,22 +20,54 @@
     select { background: #1e293b; color: #f8fafc; border: 1px solid #475569; }
     .line { font-size: 13px; color: #e2e8f0; }
     .hint { font-size: 11px; color: #94a3b8; line-height: 1.45; }
+
+    /* شاشة المونيتور الخاصة بالمريض في واجهة التحكم */
+    #monitorScreenBox {
+      position: fixed; top: 12px; left: 12px; z-index: 20;
+      background: #07111e; border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 10px; padding: 8px 10px; width: 250px;
+    }
+    #monitorHeader {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; color: #38bdf8; margin-bottom: 6px; font-weight: bold;
+    }
+    #monitorVitals {
+      display: flex; justify-content: space-between; font-family: monospace;
+      font-size: 12px; margin-top: 4px;
+    }
+    .hr { color: #22c55e; }
+    .spo2 { color: #38bdf8; }
+    .co2 { color: #eab308; }
+    #ecgCanvas { width: 100%; height: 64px; display: block; border-radius: 6px; background: #040b14; }
   </style>
 </head>
 <body>
+  <!-- شاشة المونيتور الخاصة بالمريض (ثابتة ومقفلة ضد أي تفاعل) -->
+  <div id="monitorScreenBox">
+    <div id="monitorHeader">
+      <span>شاشة المونيتور</span>
+      <span>LIVE</span>
+    </div>
+    <canvas id="ecgCanvas" width="240" height="64"></canvas>
+    <div id="monitorVitals">
+      <span id="hrText" class="hr">HR: 74</span>
+      <span id="spo2Text" class="spo2">SpO2: 99%</span>
+      <span id="co2Text" class="co2">CO2: 36</span>
+    </div>
+  </div>
+
   <div id="hud">
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
-    <div id="touchInfo" class="line">حساس الضغط (اللارنغو): 0 (حر)</div>
-    <div id="motionInfo" class="line">حساس الحركة (المشاهدة): نشط</div>
-    <label class="line" for="partSelect">اختر اللارنغوسكوب للتحكم بضغط اليد:</label>
+    <div id="touchInfo" class="line">حساس اللمس: 0 (غير ممسوك)</div>
+    <label class="line" for="partSelect">القطعة المسموح لمسها فقط:</label>
     <select id="partSelect">
-      <option value="">اختر اللارنغوسكوب من القائمة أو انقر عليه</option>
+      <option value="">اختر المجسم المراد التحكم به فقط</option>
     </select>
     <div class="hint">
-      • المشي والدوران (WASD + الماوس): للكاميرا فقط.<br>
-      • حساس الضغط (Touch = 1): يمسك اللارنغوسكوب فقط.<br>
-      • ضبط المريض: T/G (ارتفاع)، F/H (عرض)، R/Y (عمق).
+      • لا يُلمس أو يُلتقط أي شيء في الغرفة ما عدا القطعة التي تحددها.<br>
+      • المشي والدوران: WASD أو الأسهم + الماوس + حساس الحركة.<br>
+      • حساس اللمس (Touch = 1): يمسك القطعة المحددة فقط.
     </div>
   </div>
 
@@ -78,103 +110,59 @@
     const touchEl = document.getElementById('touchInfo');
     const partSelect = document.getElementById('partSelect');
 
-    let worldRoot = null;
-    const staticLockedItems = new Set();
+    // رسم موجة ECG وقراءات المونيتور في الشاشة الخاصة به
+    const ecgCanvas = document.getElementById('ecgCanvas');
+    const ecgCtx = ecgCanvas.getContext('2d');
+    const hrText = document.getElementById('hrText');
+    const spo2Text = document.getElementById('spo2Text');
+    const co2Text = document.getElementById('co2Text');
 
-    function registerStatic(obj) {
-      staticLockedItems.add(obj);
-      obj.traverse((c) => staticLockedItems.add(c));
+    function updateMonitorScreen(t) {
+      const hr = Math.round(74 + Math.sin(t * 0.8) * 3);
+      const spo2 = Math.round(99 + Math.sin(t * 0.5) * 0.5);
+      const co2 = Math.round(36 + Math.cos(t * 0.7) * 2);
+
+      hrText.textContent = `HR: ${hr}`;
+      spo2Text.textContent = `SpO2: ${spo2}%`;
+      co2Text.textContent = `CO2: ${co2}`;
+
+      ecgCtx.fillStyle = '#040b14';
+      ecgCtx.fillRect(0, 0, ecgCanvas.width, ecgCanvas.height);
+
+      ecgCtx.strokeStyle = '#22c55e';
+      ecgCtx.lineWidth = 2;
+      ecgCtx.beginPath();
+      for (let x = 0; x < ecgCanvas.width; x++) {
+        const p = ((x / ecgCanvas.width) * Math.PI * 6 + t * 4) % (Math.PI * 2);
+        let y = 34;
+        if (p > 1.0 && p < 1.2) y = 12;
+        else if (p >= 1.2 && p < 1.4) y = 52;
+        if (x === 0) ecgCtx.moveTo(x, y);
+        else ecgCtx.lineTo(x, y);
+      }
+      ecgCtx.stroke();
     }
 
-    // =========================================================
-    // 1. المريض (Patient) ثابت ككتلة صلبة مناسبة للتنبيب
-    // =========================================================
-    const patientGroup = new THREE.Group();
-    const skinMat = new THREE.MeshStandardMaterial({ color: 0xe2b091, roughness: 0.6 });
-    const lipMat = new THREE.MeshStandardMaterial({ color: 0xc97a72, roughness: 0.5 });
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0x2b211d, roughness: 0.8 });
-    const gownMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.55 });
-    const blanketMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.75 });
-    const pillowMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.7 });
-
-    const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.07, 0.3), pillowMat);
-    pillow.position.set(0, 0.035, -0.76);
-    patientGroup.add(pillow);
-
-    const headGroup = new THREE.Group();
-    headGroup.position.set(0, 0.14, -0.75);
-    headGroup.rotation.x = 0.12;
-
-    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.11, 24, 18), skinMat);
-    cranium.scale.set(0.92, 1.06, 1.02);
-    headGroup.add(cranium);
-
-    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.06, 0.1), skinMat);
-    jaw.position.set(0, -0.04, 0.04);
-    headGroup.add(jaw);
-
-    const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.012, 0.02), lipMat);
-    mouth.position.set(0, -0.035, 0.1);
-    headGroup.add(mouth);
-
-    patientGroup.add(headGroup);
-
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.056, 0.1, 14), skinMat);
-    neck.rotation.x = Math.PI / 2;
-    neck.position.set(0, 0.11, -0.62);
-    patientGroup.add(neck);
-
-    const chest = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.44), gownMat);
-    chest.position.set(0, 0.13, -0.34);
-    patientGroup.add(chest);
-
-    const blanket = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.15, 0.7), blanketMat);
-    blanket.position.set(0, 0.12, 0.35);
-    patientGroup.add(blanket);
-
-    patientGroup.position.set(0, 0.9, 0.05);
-    scene.add(patientGroup);
-    registerStatic(patientGroup);
-
-    // =========================================================
-    // 2. المونيتور (Monitor) كتلة ثابتة لمنع التداخل والتعارض
-    // =========================================================
-    const monitorGroup = new THREE.Group();
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.72, 0.08), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4 }));
-    monitorGroup.add(frame);
-
-    const staticScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.02, 0.62),
-      new THREE.MeshBasicMaterial({ color: 0x07111e })
-    );
-    staticScreen.position.z = 0.045;
-    monitorGroup.add(staticScreen);
-
-    monitorGroup.position.set(-1.6, 1.65, -1.8);
-    monitorGroup.rotation.y = 0.35;
-    scene.add(monitorGroup);
-    registerStatic(monitorGroup);
-
-    // =========================================================
-    // 3. اللارنغوسكوب (الهدف الوحيد المسموح لمسه بضغط اليد)
-    // =========================================================
-    let selectedLaryngo = null;
+    // القطعة الوحيدة المسموح لمسها والتحكم بها
+    let worldRoot = null;
+    let allowedTarget = null;
     let grabbed = false;
     let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
     const itemsById = new Map();
 
-    function selectLaryngo(obj) {
-      if (!obj || staticLockedItems.has(obj)) return;
-      selectedLaryngo = obj;
+    function selectAllowedTarget(obj) {
+      if (!obj || !obj.isMesh) return;
+      allowedTarget = obj;
       grabbed = false;
       if (obj.userData.id) partSelect.value = obj.userData.id;
     }
 
     partSelect.addEventListener('change', () => {
       const obj = itemsById.get(partSelect.value);
-      if (obj) selectLaryngo(obj);
+      if (obj) selectAllowedTarget(obj);
     });
 
+    // النقر يحدد فقط القطعة التي تختارها، ولا يلتقط أي شيء آخر تلقائياً
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let px = 0, py = 0;
@@ -187,8 +175,8 @@
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(worldRoot.children, true);
-      if (hits.length > 0 && !staticLockedItems.has(hits[0].object)) {
-        selectLaryngo(hits[0].object);
+      if (hits.length > 0 && hits[0].object && hits[0].object.isMesh) {
+        selectAllowedTarget(hits[0].object);
       }
     });
 
@@ -203,18 +191,18 @@
         minZ: box.min.z + 0.2, maxZ: box.max.z - 0.2
       };
 
-      partSelect.innerHTML = '<option value="">اختر اللارنغوسكوب من القائمة أو انقر عليه</option>';
+      partSelect.innerHTML = '<option value="">اختر المجسم المراد التحكم به فقط</option>';
       itemsById.clear();
 
       let n = 1;
       root.traverse((child) => {
-        if (child.isMesh && !staticLockedItems.has(child)) {
+        if (child.isMesh) {
           const id = `obj_${n++}`;
           child.userData.id = id;
           itemsById.set(id, child);
           const opt = document.createElement('option');
           opt.value = id;
-          opt.textContent = child.name || `مجسم أداة ${n - 1}`;
+          opt.textContent = child.name || `مجسم ${n - 1}`;
           partSelect.appendChild(opt);
         }
       });
@@ -230,25 +218,14 @@
       new OBJLoader().load('./untitled.obj', loadScene);
     });
 
-    // =========================================================
-    // 4. نظام الحركة المستقل: حركة الكاميرا (WASD + الحساس) فقط
-    // =========================================================
+    // حركة اللاعب (الكيبورد + حساس الحركة فقط) دون أي تأثير على بقية الغرفة
     const keys = {};
-    window.addEventListener('keydown', (e) => {
-      keys[e.code] = true;
-      const step = 0.08;
-      if (e.code === 'KeyT') patientGroup.position.y += step;
-      if (e.code === 'KeyG') patientGroup.position.y -= step;
-      if (e.code === 'KeyF') patientGroup.position.x -= step;
-      if (e.code === 'KeyH') patientGroup.position.x += step;
-      if (e.code === 'KeyR') patientGroup.position.z -= step;
-      if (e.code === 'KeyY') patientGroup.position.z += step;
-    });
+    window.addEventListener('keydown', (e) => { keys[e.code] = true; });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
 
     let pitch = 0, roll = 0;
 
-    function processCameraMovement() {
+    function movePlayer() {
       const speed = 0.06;
       const dir = new THREE.Vector3();
       camera.getWorldDirection(dir);
@@ -262,7 +239,6 @@
       if (keys['KeyD'] || keys['ArrowRight']) step.add(right);
       if (keys['KeyA'] || keys['ArrowLeft']) step.sub(right);
 
-      // حساس الحركة الميكانيكي (Pitch/Roll) يحرك الكاميرا فقط دون لمس اللارنغو
       if (Math.abs(pitch) > 2) step.addScaledVector(dir, -pitch * 0.0022);
       if (Math.abs(roll) > 2) step.addScaledVector(right, roll * 0.0022);
 
@@ -277,31 +253,31 @@
       }
     }
 
-    function processLaryngoTouchCapture() {
-      if (!selectedLaryngo || !grabbed) return;
-      // اللارنغوسكوب يلتصق أمام اليد فقط عند تحقق ضغط اللمس الفعلي
+    // يتحرك فقط المجسم المحدد عند تفعيل حساس اللمس (touch === 1)
+    function updateAllowedTargetOnly() {
+      if (!allowedTarget || !grabbed) return;
       const camDir = new THREE.Vector3();
       camera.getWorldDirection(camDir);
       const targetPos = new THREE.Vector3().copy(camera.position).addScaledVector(camDir, 0.7);
-      targetPos.y = THREE.MathUtils.clamp(targetPos.y - 0.15, roomBounds.minY, roomBounds.maxY);
       targetPos.x = THREE.MathUtils.clamp(targetPos.x, roomBounds.minX, roomBounds.maxX);
+      targetPos.y = THREE.MathUtils.clamp(targetPos.y - 0.14, roomBounds.minY, roomBounds.maxY);
       targetPos.z = THREE.MathUtils.clamp(targetPos.z, roomBounds.minZ, roomBounds.maxZ);
 
-      selectedLaryngo.position.lerp(targetPos, 0.25);
+      allowedTarget.position.lerp(targetPos, 0.22);
     }
 
-    function parseSensorStream(raw) {
-      const line = raw.trim();
-      if (!line) return null;
-      if (line.includes('P:') && line.includes('R:') && line.includes('T:')) {
+    function parseLine(line) {
+      const s = line.trim();
+      if (!s) return null;
+      if (s.includes('P:') && s.includes('R:') && s.includes('T:')) {
         const out = {};
-        for (const part of line.split(',')) {
-          const [k, v] = part.split(':');
-          const val = parseFloat(v);
-          if (!Number.isNaN(val)) {
-            if (k.trim() === 'P') out.pitch = val;
-            if (k.trim() === 'R') out.roll = val;
-            if (k.trim() === 'T') out.touch = Number(val) === 1 ? 1 : 0;
+        for (const p of s.split(',')) {
+          const [k, v] = p.split(':');
+          const num = parseFloat(v);
+          if (!Number.isNaN(num)) {
+            if (k.trim() === 'P') out.pitch = num;
+            if (k.trim() === 'R') out.roll = num;
+            if (k.trim() === 'T') out.touch = Number(num) === 1 ? 1 : 0;
           }
         }
         return out;
@@ -309,49 +285,51 @@
       return null;
     }
 
+    const clock = new THREE.Clock();
     function animate() {
       requestAnimationFrame(animate);
-      processCameraMovement();
+      updateMonitorScreen(clock.elapsedTime);
+      movePlayer();
       controls.update();
-      processLaryngoTouchCapture();
+      updateAllowedTargetOnly();
       renderer.render(scene, camera);
     }
     animate();
 
     document.getElementById('connectBtn').addEventListener('click', async () => {
       if (!('serial' in navigator)) {
-        statusEl.textContent = 'الحالة: المتصفح لا يدعم المنافذ التسلسلية';
+        statusEl.textContent = 'الحالة: استخدم Chrome أو Edge';
         return;
       }
       try {
         const port = await navigator.serial.requestPort();
         await port.open({ baudRate: 115200 });
-        statusEl.textContent = 'الحالة: متصل بنجاح';
+        statusEl.textContent = 'الحالة: متصل بـ ESP32';
 
         const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
-        let buffer = '';
+        let buf = '';
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          buffer += value;
-          const lines = buffer.split('\n');
-          buffer = lines.pop();
+          buf += value;
+          const lines = buf.split('\n');
+          buf = lines.pop();
 
           for (const line of lines) {
-            const data = parseSensorStream(line);
-            if (!data) continue;
-            if (typeof data.pitch === 'number') pitch = data.pitch;
-            if (typeof data.roll === 'number') roll = data.roll;
-            if (data.touch !== undefined) {
-              grabbed = Number(data.touch) === 1 && !!selectedLaryngo;
+            const d = parseLine(line);
+            if (!d) continue;
+            if (typeof d.pitch === 'number') pitch = d.pitch;
+            if (typeof d.roll === 'number') roll = d.roll;
+            if (d.touch !== undefined) {
+              grabbed = Number(d.touch) === 1 && !!allowedTarget;
               touchEl.textContent = grabbed
-                ? 'حساس الضغط (اللارنغو): 1 (مضبوط باليد)'
-                : 'حساس الضغط (اللارنغو): 0 (حر)';
+                ? 'حساس اللمس: 1 (ممسوك)'
+                : 'حساس اللمس: 0 (غير ممسوك)';
             }
           }
         }
       } catch (_) {
-        statusEl.textContent = 'الحالة: توقف الاتصال أو أُلغي';
+        statusEl.textContent = 'الحالة: تعذر الاتصال أو تم الإلغاء';
       }
     });
 
