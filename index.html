@@ -20,42 +20,9 @@
     select { background: #1e293b; color: #f8fafc; border: 1px solid #475569; }
     .line { font-size: 13px; color: #e2e8f0; }
     .hint { font-size: 11px; color: #94a3b8; line-height: 1.45; }
-
-    /* شاشة المونيتور الخاصة بالمريض في واجهة التحكم */
-    #monitorScreenBox {
-      position: fixed; top: 12px; left: 12px; z-index: 20;
-      background: #07111e; border: 1px solid rgba(56, 189, 248, 0.35);
-      border-radius: 10px; padding: 8px 10px; width: 250px;
-    }
-    #monitorHeader {
-      display: flex; justify-content: space-between; align-items: center;
-      font-size: 12px; color: #38bdf8; margin-bottom: 6px; font-weight: bold;
-    }
-    #monitorVitals {
-      display: flex; justify-content: space-between; font-family: monospace;
-      font-size: 12px; margin-top: 4px;
-    }
-    .hr { color: #22c55e; }
-    .spo2 { color: #38bdf8; }
-    .co2 { color: #eab308; }
-    #ecgCanvas { width: 100%; height: 64px; display: block; border-radius: 6px; background: #040b14; }
   </style>
 </head>
 <body>
-  <!-- شاشة المونيتور الخاصة بالمريض (ثابتة ومقفلة ضد أي تفاعل) -->
-  <div id="monitorScreenBox">
-    <div id="monitorHeader">
-      <span>شاشة المونيتور</span>
-      <span>LIVE</span>
-    </div>
-    <canvas id="ecgCanvas" width="240" height="64"></canvas>
-    <div id="monitorVitals">
-      <span id="hrText" class="hr">HR: 74</span>
-      <span id="spo2Text" class="spo2">SpO2: 99%</span>
-      <span id="co2Text" class="co2">CO2: 36</span>
-    </div>
-  </div>
-
   <div id="hud">
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
@@ -65,6 +32,7 @@
       <option value="">اختر المجسم المراد التحكم به فقط</option>
     </select>
     <div class="hint">
+      • تم تحديث جهاز التخدير والمونيتور داخل المشهد.<br>
       • لا يُلمس أو يُلتقط أي شيء في الغرفة ما عدا القطعة التي تحددها.<br>
       • المشي والدوران: WASD أو الأسهم + الماوس + حساس الحركة.<br>
       • حساس اللمس (Touch = 1): يمسك القطعة المحددة فقط.
@@ -94,6 +62,9 @@
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.body.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
@@ -104,99 +75,305 @@
     scene.add(new THREE.AmbientLight(0xffffff, 0.95));
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
     dirLight.position.set(5, 10, 6);
+    dirLight.castShadow = true;
     scene.add(dirLight);
 
     const statusEl = document.getElementById('status');
     const touchEl = document.getElementById('touchInfo');
     const partSelect = document.getElementById('partSelect');
 
-    // رسم موجة ECG وقراءات المونيتور في الشاشة الخاصة به
-    const ecgCanvas = document.getElementById('ecgCanvas');
-    const ecgCtx = ecgCanvas.getContext('2d');
-    const hrText = document.getElementById('hrText');
-    const spo2Text = document.getElementById('spo2Text');
-    const co2Text = document.getElementById('co2Text');
-
-    function updateMonitorScreen(t) {
-      const hr = Math.round(74 + Math.sin(t * 0.8) * 3);
-      const spo2 = Math.round(99 + Math.sin(t * 0.5) * 0.5);
-      const co2 = Math.round(36 + Math.cos(t * 0.7) * 2);
-
-      hrText.textContent = `HR: ${hr}`;
-      spo2Text.textContent = `SpO2: ${spo2}%`;
-      co2Text.textContent = `CO2: ${co2}`;
-
-      ecgCtx.fillStyle = '#040b14';
-      ecgCtx.fillRect(0, 0, ecgCanvas.width, ecgCanvas.height);
-
-      ecgCtx.strokeStyle = '#22c55e';
-      ecgCtx.lineWidth = 2;
-      ecgCtx.beginPath();
-      for (let x = 0; x < ecgCanvas.width; x++) {
-        const p = ((x / ecgCanvas.width) * Math.PI * 6 + t * 4) % (Math.PI * 2);
-        let y = 34;
-        if (p > 1.0 && p < 1.2) y = 12;
-        else if (p >= 1.2 && p < 1.4) y = 52;
-        if (x === 0) ecgCtx.moveTo(x, y);
-        else ecgCtx.lineTo(x, y);
-      }
-      ecgCtx.stroke();
-    }
-
-    // القطعة الوحيدة المسموح لمسها والتحكم بها
     let worldRoot = null;
     let allowedTarget = null;
     let grabbed = false;
     let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
     const itemsById = new Map();
+    const lockedMeshes = new Set();
 
-    function selectAllowedTarget(obj) {
-      if (!obj || !obj.isMesh) return;
-      allowedTarget = obj;
-      grabbed = false;
-      if (obj.userData.id) partSelect.value = obj.userData.id;
+    // =========================================================
+    // 1) المونيتور السريري الحقيقي (هيكل + شاشة حية)
+    // =========================================================
+    const monitorGroup = new THREE.Group();
+    monitorGroup.name = 'ClinicalMonitor';
+
+    const monBezel = new THREE.Mesh(
+      new THREE.BoxGeometry(1.26, 0.80, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.25 })
+    );
+    monBezel.position.set(0.18, 2.02, -2.095);
+    monBezel.castShadow = true;
+    monBezel.receiveShadow = true;
+    monitorGroup.add(monBezel);
+    lockedMeshes.add(monBezel);
+
+    const monStand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035, 0.05, 0.35, 24),
+      new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.35, metalness: 0.75 })
+    );
+    monStand.position.set(0.18, 1.50, -2.10);
+    monitorGroup.add(monStand);
+    lockedMeshes.add(monStand);
+
+    const monCanvas = document.createElement('canvas');
+    monCanvas.width = 768;
+    monCanvas.height = 448;
+    const monCtx = monCanvas.getContext('2d');
+    const monTex = new THREE.CanvasTexture(monCanvas);
+    monTex.colorSpace = THREE.SRGBColorSpace;
+
+    const screenPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(1.18, 0.72),
+      new THREE.MeshBasicMaterial({ map: monTex })
+    );
+    screenPlane.position.set(0.18, 2.02, -2.05);
+    monitorGroup.add(screenPlane);
+    lockedMeshes.add(screenPlane);
+
+    scene.add(monitorGroup);
+
+    function drawClinicalMonitor(t) {
+      const hr = Math.round(74 + Math.sin(t * 0.9) * 3);
+      const spo2 = Math.min(100, Math.max(96, Math.round(99 + Math.sin(t * 0.5) * 0.6)));
+      const etco2 = Math.round(36 + Math.cos(t * 0.7) * 2);
+      const sys = Math.round(118 + Math.sin(t * 0.4) * 3);
+      const dia = Math.round(76 + Math.cos(t * 0.4) * 2);
+
+      monCtx.fillStyle = '#050c16';
+      monCtx.fillRect(0, 0, monCanvas.width, monCanvas.height);
+
+      monCtx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+      monCtx.lineWidth = 1;
+      for (let x = 0; x <= 510; x += 32) {
+        monCtx.beginPath(); monCtx.moveTo(x, 0); monCtx.lineTo(x, monCanvas.height); monCtx.stroke();
+      }
+      for (let y = 0; y <= monCanvas.height; y += 32) {
+        monCtx.beginPath(); monCtx.moveTo(0, y); monCtx.lineTo(510, y); monCtx.stroke();
+      }
+
+      // 1) موجة ECG خضراء
+      monCtx.fillStyle = '#22c55e';
+      monCtx.font = 'bold 16px monospace';
+      monCtx.fillText('ECG II', 16, 26);
+
+      monCtx.strokeStyle = '#22c55e';
+      monCtx.lineWidth = 3;
+      monCtx.beginPath();
+      for (let x = 0; x < 480; x++) {
+        const phase = ((x / 480) * Math.PI * 8 + t * 4.5) % (Math.PI * 2);
+        let spike = 0;
+        if (phase > 0.7 && phase < 0.95) spike = -10;
+        else if (phase >= 0.95 && phase < 1.1) spike = 14;
+        else if (phase >= 1.1 && phase < 1.28) spike = -68;
+        else if (phase >= 1.28 && phase < 1.45) spike = 24;
+        else if (phase > 2.0 && phase < 2.55) spike = -16;
+
+        const y = 105 + spike;
+        if (x === 0) monCtx.moveTo(16 + x, y);
+        else monCtx.lineTo(16 + x, y);
+      }
+      monCtx.stroke();
+
+      // 2) موجة SpO2 زرقاء سماوية
+      monCtx.fillStyle = '#38bdf8';
+      monCtx.font = 'bold 16px monospace';
+      monCtx.fillText('PLETH', 16, 178);
+
+      monCtx.strokeStyle = '#38bdf8';
+      monCtx.lineWidth = 2.8;
+      monCtx.beginPath();
+      for (let x = 0; x < 480; x++) {
+        const c = (((x / 480) * 5 + t * 1.1) % 1 + 1) % 1;
+        const pulse = Math.pow(Math.sin(Math.min(1, c * 1.35) * Math.PI), 2);
+        const y = 255 - pulse * 46;
+        if (x === 0) monCtx.moveTo(16 + x, y);
+        else monCtx.lineTo(16 + x, y);
+      }
+      monCtx.stroke();
+
+      // 3) موجة EtCO2 صفراء
+      monCtx.fillStyle = '#eab308';
+      monCtx.font = 'bold 16px monospace';
+      monCtx.fillText('CO2 (mmHg)', 16, 305);
+
+      monCtx.strokeStyle = '#eab308';
+      monCtx.lineWidth = 2.8;
+      monCtx.beginPath();
+      for (let x = 0; x < 480; x++) {
+        const c = (((x / 480) * 4 + t * 0.55) % 1 + 1) % 1;
+        let wy = 395;
+        if (c > 0.15 && c < 0.52) wy = 345;
+        else if (c >= 0.52 && c < 0.62) wy = 345 + ((c - 0.52) / 0.1) * 50;
+        if (x === 0) monCtx.moveTo(16 + x, wy);
+        else monCtx.lineTo(16 + x, wy);
+      }
+      monCtx.stroke();
+
+      // العمود الأيمن: القراءات الرقمية
+      monCtx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+      monCtx.lineWidth = 2;
+      monCtx.beginPath();
+      monCtx.moveTo(515, 0);
+      monCtx.lineTo(515, monCanvas.height);
+      monCtx.stroke();
+
+      monCtx.fillStyle = '#22c55e';
+      monCtx.font = 'bold 18px sans-serif';
+      monCtx.fillText('HR bpm', 532, 34);
+      monCtx.font = 'bold 58px monospace';
+      monCtx.fillText(`${hr}`, 532, 92);
+
+      monCtx.fillStyle = '#38bdf8';
+      monCtx.font = 'bold 18px sans-serif';
+      monCtx.fillText('SpO2 %', 532, 152);
+      monCtx.font = 'bold 50px monospace';
+      monCtx.fillText(`${spo2}`, 532, 204);
+
+      monCtx.fillStyle = '#eab308';
+      monCtx.font = 'bold 18px sans-serif';
+      monCtx.fillText('etCO2', 532, 262);
+      monCtx.font = 'bold 46px monospace';
+      monCtx.fillText(`${etco2}`, 532, 310);
+
+      monCtx.fillStyle = '#f87171';
+      monCtx.font = 'bold 17px sans-serif';
+      monCtx.fillText('NIBP mmHg', 532, 362);
+      monCtx.font = 'bold 30px monospace';
+      monCtx.fillText(`${sys}/${dia}`, 532, 402);
+
+      monTex.needsUpdate = true;
     }
 
-    partSelect.addEventListener('change', () => {
-      const obj = itemsById.get(partSelect.value);
-      if (obj) selectAllowedTarget(obj);
-    });
+    // =========================================================
+    // 2) جهاز التخدير ثلاثي الأبعاد الجديد (بديل الجهاز القديم)
+    // =========================================================
+    function buildAnesthesiaMachine() {
+      const group = new THREE.Group();
+      group.name = 'AnesthesiaMachine_3D';
 
-    // النقر يحدد فقط القطعة التي تختارها، ولا يلتقط أي شيء آخر تلقائياً
-    const raycaster = new THREE.Raycaster();
-    const pointer = new THREE.Vector2();
-    let px = 0, py = 0;
+      const s = 0.0007;
+      const X = (p) => (p - 1040) * s;
+      const Y = (p) => (2030 - p) * s;
+      const L = (v) => v * s;
 
-    renderer.domElement.addEventListener('pointerdown', (e) => { px = e.clientX; py = e.clientY; });
-    renderer.domElement.addEventListener('pointerup', (e) => {
-      if (!worldRoot || Math.hypot(e.clientX - px, e.clientY - py) > 6) return;
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(worldRoot.children, true);
-      if (hits.length > 0 && hits[0].object && hits[0].object.isMesh) {
-        selectAllowedTarget(hits[0].object);
+      const P = (c, o) =>
+        new THREE.MeshPhysicalMaterial(
+          Object.assign({ color: c, roughness: 0.4, clearcoat: 0.5, clearcoatRoughness: 0.2 }, o || {})
+        );
+
+      const wh = P(0xe9eeef);
+      const gr = P(0x7d868a, { metalness: 0.7, clearcoat: 0.2 });
+      const dk = P(0x25292b, { clearcoat: 0.2 });
+      const rub = P(0x181a1b, { clearcoat: 0 });
+      const glass = new THREE.MeshPhysicalMaterial({
+        color: 0xdcecf2,
+        transparent: true,
+        opacity: 0.22,
+        roughness: 0.04,
+        metalness: 0,
+        clearcoat: 1,
+        clearcoatRoughness: 0.03,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+
+      function addPart(mesh, cx, cy, z, name, cast = true) {
+        mesh.name = name || 'AnesthesiaPart';
+        mesh.position.set(X(cx), Y(cy), L(z));
+        if (cast !== false) mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+        return mesh;
       }
-    });
 
-    function loadScene(root) {
-      worldRoot = root;
-      scene.add(root);
+      function bx(w, h, d, m, cx, cy, z, r, name) {
+        r = Math.min(r || 16, w / 2 - 1, h / 2 - 1, d / 2 - 1);
+        const sw = L(w - 2 * r),
+          sh = L(h - 2 * r),
+          hw = sw / 2,
+          hh = sh / 2,
+          c = Math.min(L(r), hw * 0.9, hh * 0.9);
+        const sp = new THREE.Shape();
+        sp.moveTo(-hw + c, -hh);
+        sp.lineTo(hw - c, -hh);
+        sp.quadraticCurveTo(hw, -hh, hw, -hh + c);
+        sp.lineTo(hw, hh - c);
+        sp.quadraticCurveTo(hw, hh, hw - c, hh);
+        sp.lineTo(-hw + c, hh);
+        sp.quadraticCurveTo(-hw, hh, -hw, hh - c);
+        sp.lineTo(-hw, -hh + c);
+        sp.quadraticCurveTo(-hw, -hh, -hw + c, -hh);
+        const g = new THREE.ExtrudeGeometry(sp, {
+          depth: L(d - 2 * r),
+          bevelEnabled: true,
+          bevelThickness: L(r),
+          bevelSize: L(r),
+          bevelSegments: 4,
+          curveSegments: 8,
+        });
+        g.center();
+        return addPart(new THREE.Mesh(g, m), cx, cy, z, name);
+      }
 
-      const box = new THREE.Box3().setFromObject(root);
-      roomBounds = {
-        minX: box.min.x + 0.2, maxX: box.max.x - 0.2,
-        minY: box.min.y + 0.08, maxY: box.max.y - 0.2,
-        minZ: box.min.z + 0.2, maxZ: box.max.z - 0.2
-      };
+      function cyl(r, h, m, cx, cy, z, ax, name) {
+        const g = new THREE.CylinderGeometry(L(r), L(r), L(h), 36);
+        if (ax === 'z') g.rotateX(Math.PI / 2);
+        if (ax === 'x') g.rotateZ(Math.PI / 2);
+        return addPart(new THREE.Mesh(g, m), cx, cy, z, name, m !== glass);
+      }
 
+      // القاعدة والعجلات
+      bx(860, 110, 700, dk, 1000, 1755, 0, 30, 'قاعدة جهاز التخدير');
+      for (const px of [650, 1350]) {
+        for (const z of [-250, 250]) {
+          cyl(68, 44, rub, px, 1960, z, 'x', 'عجلة التخدير');
+          cyl(22, 50, gr, px, 1960, z, 'x', 'محور العجلة');
+          bx(56, 130, 66, wh, px, 1870, z, 12, 'حامل العجلة');
+        }
+      }
+
+      // الهيكل العلوي والسطح والأدراج
+      bx(565, 615, 560, wh, 1022, 1392, 0, 40, 'الوحدة العلوية للتخدير');
+      bx(705, 185, 640, wh, 1032, 992, 0, 50, 'سطح العمل للتخدير');
+      bx(605, 585, 520, wh, 1012, 607, 0, 30, 'خزانة الأدراج');
+      bx(705, 85, 560, wh, 1012, 277, 0, 36, 'رف علوي');
+
+      // المبخّرات والفلوميترات والأنابيب وكيس التنفس
+      for (const vx of [1180, 1440]) {
+        bx(210, 250, 240, wh, vx, 800, 100, 24, 'مبخّر التخدير');
+        cyl(36, 70, gr, vx, 650, 100, null, 'منظم المبخّر');
+      }
+      for (const fx of [820, 880, 940]) {
+        cyl(24, 220, glass, fx, 1250, 240, null, 'أنبوب الفلوميتر');
+        cyl(28, 18, gr, fx, 1120, 240, null, 'صمام الفلوميتر');
+      }
+      cyl(42, 420, wh, 620, 1150, 180, 'z', 'خرطوم التنفس');
+      const bag = new THREE.Mesh(
+        new THREE.SphereGeometry(L(125), 28, 22),
+        new THREE.MeshPhysicalMaterial({ color: 0x3b82f6, roughness: 0.35, clearcoat: 0.4 })
+      );
+      bag.scale.set(0.85, 1.35, 0.85);
+      addPart(bag, 520, 1320, 120, 'كيس التنفس');
+
+      // ضبط حجم وموقع الجهاز داخل غرفة العمليات
+      group.scale.setScalar(1.0);
+      group.position.set(-1.35, 0, -1.25);
+      group.rotation.y = Math.PI * 0.25;
+
+      return group;
+    }
+
+    const anesthesiaMachine = buildAnesthesiaMachine();
+    scene.add(anesthesiaMachine);
+
+    // =========================================================
+    // 3) اختيار القطعة المسموح لمسها والتحكم بها فقط
+    // =========================================================
+    function registerSelectableMeshes(root) {
       partSelect.innerHTML = '<option value="">اختر المجسم المراد التحكم به فقط</option>';
       itemsById.clear();
 
       let n = 1;
       root.traverse((child) => {
-        if (child.isMesh) {
+        if (child.isMesh && !lockedMeshes.has(child)) {
           const id = `obj_${n++}`;
           child.userData.id = id;
           itemsById.set(id, child);
@@ -208,17 +385,72 @@
       });
     }
 
+    function selectAllowedTarget(obj) {
+      if (!obj || !obj.isMesh || lockedMeshes.has(obj)) return;
+      allowedTarget = obj;
+      grabbed = false;
+      if (obj.userData.id) partSelect.value = obj.userData.id;
+    }
+
+    partSelect.addEventListener('change', () => {
+      const obj = itemsById.get(partSelect.value);
+      if (obj) selectAllowedTarget(obj);
+    });
+
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let px = 0, py = 0;
+
+    renderer.domElement.addEventListener('pointerdown', (e) => { px = e.clientX; py = e.clientY; });
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      if (Math.hypot(e.clientX - px, e.clientY - py) > 6) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+
+      const candidates = [];
+      if (worldRoot) candidates.push(worldRoot);
+      candidates.push(anesthesiaMachine);
+
+      const hits = raycaster.intersectObjects(candidates, true);
+      if (hits.length > 0 && hits[0].object && hits[0].object.isMesh && !lockedMeshes.has(hits[0].object)) {
+        selectAllowedTarget(hits[0].object);
+      }
+    });
+
+    function loadRoomScene(root) {
+      worldRoot = root;
+      scene.add(root);
+
+      const box = new THREE.Box3().setFromObject(root);
+      roomBounds = {
+        minX: box.min.x + 0.2, maxX: box.max.x - 0.2,
+        minY: box.min.y + 0.08, maxY: box.max.y - 0.2,
+        minZ: box.min.z + 0.2, maxZ: box.max.z - 0.2
+      };
+
+      const combined = new THREE.Group();
+      combined.add(root);
+      combined.add(anesthesiaMachine);
+      registerSelectableMeshes(combined);
+    }
+
+    registerSelectableMeshes(anesthesiaMachine);
+
     const mtlLoader = new MTLLoader();
     mtlLoader.load('./untitled.mtl', (mats) => {
       mats.preload();
       const objLoader = new OBJLoader();
       objLoader.setMaterials(mats);
-      objLoader.load('./untitled.obj', loadScene);
+      objLoader.load('./untitled.obj', loadRoomScene);
     }, undefined, () => {
-      new OBJLoader().load('./untitled.obj', loadScene);
+      new OBJLoader().load('./untitled.obj', loadRoomScene);
     });
 
-    // حركة اللاعب (الكيبورد + حساس الحركة فقط) دون أي تأثير على بقية الغرفة
+    // =========================================================
+    // 4) الحركة والتحكم بـ ESP32
+    // =========================================================
     const keys = {};
     window.addEventListener('keydown', (e) => { keys[e.code] = true; });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -253,7 +485,6 @@
       }
     }
 
-    // يتحرك فقط المجسم المحدد عند تفعيل حساس اللمس (touch === 1)
     function updateAllowedTargetOnly() {
       if (!allowedTarget || !grabbed) return;
       const camDir = new THREE.Vector3();
@@ -288,7 +519,7 @@
     const clock = new THREE.Clock();
     function animate() {
       requestAnimationFrame(animate);
-      updateMonitorScreen(clock.elapsedTime);
+      drawClinicalMonitor(clock.elapsedTime);
       movePlayer();
       controls.update();
       updateAllowedTargetOnly();
