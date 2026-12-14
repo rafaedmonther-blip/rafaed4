@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>غرفة العمليات - تحكم اللارنغوسكوب</title>
+  <title>غرفة العمليات - تحكم بحساس الحركة فقط</title>
   <style>
     body { margin: 0; overflow: hidden; background: #0f172a; font-family: sans-serif; color: #f8fafc; }
     #hud {
@@ -12,12 +12,11 @@
       border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
       width: 315px;
     }
-    button, select {
+    button {
       padding: 7px 10px; border: none; border-radius: 8px; font-family: inherit;
+      cursor: pointer; background: #0284c7; color: #fff; font-weight: bold;
     }
-    button { cursor: pointer; background: #0284c7; color: #fff; font-weight: bold; }
     button:hover { background: #0369a1; }
-    select { background: #1e293b; color: #f8fafc; border: 1px solid #475569; }
     .line { font-size: 13px; color: #e2e8f0; }
     .hint { font-size: 11px; color: #94a3b8; line-height: 1.45; }
 
@@ -59,15 +58,10 @@
   <div id="hud">
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
-    <div id="touchInfo" class="line">حساس اللمس: 0 (غير ممسوك)</div>
-    <label class="line" for="partSelect">القطعة المسموح لمسها فقط:</label>
-    <select id="partSelect">
-      <option value="">اختر المجسم المراد التحكم به فقط</option>
-    </select>
+    <div id="motionInfo" class="line">حساس الحركة: Pitch 0.0° | Roll 0.0°</div>
     <div class="hint">
-- لا يُلمس أو يُلتقط أي شيء في الغرفة ما عدا القطعة التي تحددها.<br>
-- المشي والدوران: WASD أو الأسهم + الماوس + حساس الحركة.<br>
-- حساس اللمس (Touch = 1): يمسك القطعة المحددة فقط.
+      • وضع الحركة فقط (بدون لمس أو إمساك أي مجسم).<br>
+      • المشي والدوران: حساس الحركة + WASD أو الأسهم + الماوس.
     </div>
   </div>
 
@@ -111,8 +105,7 @@
     scene.add(dirLight);
 
     const statusEl = document.getElementById('status');
-    const touchEl = document.getElementById('touchInfo');
-    const partSelect = document.getElementById('partSelect');
+    const motionEl = document.getElementById('motionInfo');
 
     // رسم موجة ECG وقراءات المونيتور في الشاشة الخاصة به
     const ecgCanvas = document.getElementById('ecgCanvas');
@@ -129,44 +122,36 @@
     const realMonTex = new THREE.CanvasTexture(realMonCanvas);
     realMonTex.colorSpace = THREE.SRGBColorSpace;
 
-    // مجسم المونيتور الطبي الحقيقي المرتب (هيكل + شاشة + حامل + أزرار)
+    // مجسم المونيتور الطبي الحقيقي المرتب في مكانه المخصص
     const realMonitorGroup = new THREE.Group();
     realMonitorGroup.name = 'RealPatientMonitor';
     realMonitorGroup.position.set(0.18, 2.02, -2.04);
 
-    const lockedMeshes = new Set();
-
-    function lockMesh(mesh) {
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      realMonitorGroup.add(mesh);
-      lockedMeshes.add(mesh);
-    }
-
-    // هيكل المونيتور الطبي
     const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.15 });
     const bezelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.25 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.3, metalness: 0.8 });
 
+    function addMonitorPart(mesh) {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      realMonitorGroup.add(mesh);
+    }
+
     const monChassis = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.78, 0.11), bodyMat);
     monChassis.position.set(0, 0, -0.055);
-    lockMesh(monChassis);
+    addMonitorPart(monChassis);
 
-    // الإطار الأمامي للشاشة
     const monFrame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.72, 0.025), bezelMat);
     monFrame.position.set(0, 0, 0.005);
-    lockMesh(monFrame);
+    addMonitorPart(monFrame);
 
-    // شاشة المونيتور الحية المدمجة داخل إطار المونيتور
     const monDisplayScreen = new THREE.Mesh(
       new THREE.PlaneGeometry(1.08, 0.64),
       new THREE.MeshBasicMaterial({ map: realMonTex })
     );
     monDisplayScreen.position.set(-0.02, 0, 0.019);
     realMonitorGroup.add(monDisplayScreen);
-    lockedMeshes.add(monDisplayScreen);
 
-    // أزرار التحكم الجانبية على يمين الشاشة داخل المونيتور
     for (let i = 0; i < 4; i++) {
       const btn = new THREE.Mesh(
         new THREE.CylinderGeometry(0.014, 0.014, 0.02, 16),
@@ -178,17 +163,16 @@
       );
       btn.rotation.x = Math.PI / 2;
       btn.position.set(0.555, 0.18 - i * 0.11, 0.02);
-      lockMesh(btn);
+      addMonitorPart(btn);
     }
 
-    // ذراع وحامل تثبيت المونيتور في مكانه
     const armJoint = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.09, 24), metalMat);
     armJoint.position.set(0, 0, -0.12);
-    lockMesh(armJoint);
+    addMonitorPart(armJoint);
 
     const armPole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.42, 24), metalMat);
     armPole.position.set(0, -0.31, -0.13);
-    lockMesh(armPole);
+    addMonitorPart(armPole);
 
     scene.add(realMonitorGroup);
 
@@ -203,7 +187,6 @@
       spo2Text.textContent = `SpO2: ${spo2}%`;
       co2Text.textContent = `CO2: ${co2}`;
 
-      // تحديث شاشة 2D في الـ HUD
       ecgCtx.fillStyle = '#040b14';
       ecgCtx.fillRect(0, 0, ecgCanvas.width, ecgCanvas.height);
 
@@ -220,11 +203,9 @@
       }
       ecgCtx.stroke();
 
-      // تحديث شاشة المونيتور الحقيقي داخل الغرفة
       realMonCtx.fillStyle = '#050d18';
       realMonCtx.fillRect(0, 0, realMonCanvas.width, realMonCanvas.height);
 
-      // شبكة قياس خفيفة
       realMonCtx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
       realMonCtx.lineWidth = 1;
       for (let x = 0; x <= 430; x += 32) {
@@ -234,7 +215,6 @@
         realMonCtx.beginPath(); realMonCtx.moveTo(0, y); realMonCtx.lineTo(430, y); realMonCtx.stroke();
       }
 
-      // موجة ECG
       realMonCtx.fillStyle = '#22c55e';
       realMonCtx.font = 'bold 15px monospace';
       realMonCtx.fillText('ECG II', 14, 24);
@@ -254,7 +234,6 @@
       }
       realMonCtx.stroke();
 
-      // موجة SpO2
       realMonCtx.fillStyle = '#38bdf8';
       realMonCtx.fillText('PLETH', 14, 162);
       realMonCtx.strokeStyle = '#38bdf8';
@@ -268,7 +247,6 @@
       }
       realMonCtx.stroke();
 
-      // موجة EtCO2
       realMonCtx.fillStyle = '#eab308';
       realMonCtx.fillText('etCO2', 14, 272);
       realMonCtx.strokeStyle = '#eab308';
@@ -283,7 +261,6 @@
       }
       realMonCtx.stroke();
 
-      // فاصل القراءات الرقمية اليمنى
       realMonCtx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
       realMonCtx.lineWidth = 2;
       realMonCtx.beginPath();
@@ -318,69 +295,16 @@
       realMonTex.needsUpdate = true;
     }
 
-    // القطعة الوحيدة المسموح لمسها والتحكم بها
-    let worldRoot = null;
-    let allowedTarget = null;
-    let grabbed = false;
     let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
-    const itemsById = new Map();
-
-    function selectAllowedTarget(obj) {
-      if (!obj || !obj.isMesh || lockedMeshes.has(obj)) return;
-      allowedTarget = obj;
-      grabbed = false;
-      if (obj.userData.id) partSelect.value = obj.userData.id;
-    }
-
-    partSelect.addEventListener('change', () => {
-      const obj = itemsById.get(partSelect.value);
-      if (obj) selectAllowedTarget(obj);
-    });
-
-    // النقر يحدد فقط القطعة التي تختارها، ولا يلتقط أي شيء آخر تلقائياً
-    const raycaster = new THREE.Raycaster();
-    const pointer = new THREE.Vector2();
-    let px = 0, py = 0;
-
-    renderer.domElement.addEventListener('pointerdown', (e) => { px = e.clientX; py = e.clientY; });
-    renderer.domElement.addEventListener('pointerup', (e) => {
-      if (!worldRoot || Math.hypot(e.clientX - px, e.clientY - py) > 6) return;
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
-      const hits = raycaster.intersectObjects(worldRoot.children, true);
-      if (hits.length > 0 && hits[0].object && hits[0].object.isMesh && !lockedMeshes.has(hits[0].object)) {
-        selectAllowedTarget(hits[0].object);
-      }
-    });
 
     function loadScene(root) {
-      worldRoot = root;
       scene.add(root);
-
       const box = new THREE.Box3().setFromObject(root);
       roomBounds = {
         minX: box.min.x + 0.2, maxX: box.max.x - 0.2,
         minY: box.min.y + 0.08, maxY: box.max.y - 0.2,
         minZ: box.min.z + 0.2, maxZ: box.max.z - 0.2
       };
-
-      partSelect.innerHTML = '<option value="">اختر المجسم المراد التحكم به فقط</option>';
-      itemsById.clear();
-
-      let n = 1;
-      root.traverse((child) => {
-        if (child.isMesh && !lockedMeshes.has(child)) {
-          const id = `obj_${n++}`;
-          child.userData.id = id;
-          itemsById.set(id, child);
-          const opt = document.createElement('option');
-          opt.value = id;
-          opt.textContent = child.name || `مجسم ${n - 1}`;
-          partSelect.appendChild(opt);
-        }
-      });
     }
 
     const mtlLoader = new MTLLoader();
@@ -393,7 +317,7 @@
       new OBJLoader().load('./untitled.obj', loadScene);
     });
 
-    // حركة اللاعب (الكيبورد + حساس الحركة فقط) دون أي تأثير على بقية الغرفة
+    // حركة اللاعب بحساس الحركة (Pitch / Roll) + الكيبورد فقط
     const keys = {};
     window.addEventListener('keydown', (e) => { keys[e.code] = true; });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -428,36 +352,19 @@
       }
     }
 
-    // يتحرك فقط المجسم المحدد عند تفعيل حساس اللمس (touch === 1)
-    function updateAllowedTargetOnly() {
-      if (!allowedTarget || !grabbed) return;
-      const camDir = new THREE.Vector3();
-      camera.getWorldDirection(camDir);
-      const targetPos = new THREE.Vector3().copy(camera.position).addScaledVector(camDir, 0.7);
-      targetPos.x = THREE.MathUtils.clamp(targetPos.x, roomBounds.minX, roomBounds.maxX);
-      targetPos.y = THREE.MathUtils.clamp(targetPos.y - 0.14, roomBounds.minY, roomBounds.maxY);
-      targetPos.z = THREE.MathUtils.clamp(targetPos.z, roomBounds.minZ, roomBounds.maxZ);
-
-      allowedTarget.position.lerp(targetPos, 0.22);
-    }
-
-    function parseLine(line) {
+    function parseMotionLine(line) {
       const s = line.trim();
       if (!s) return null;
-      if (s.includes('P:') && s.includes('R:') && s.includes('T:')) {
-        const out = {};
-        for (const p of s.split(',')) {
-          const [k, v] = p.split(':');
-          const num = parseFloat(v);
-          if (!Number.isNaN(num)) {
-            if (k.trim() === 'P') out.pitch = num;
-            if (k.trim() === 'R') out.roll = num;
-            if (k.trim() === 'T') out.touch = Number(num) === 1 ? 1 : 0;
-          }
+      const out = {};
+      for (const p of s.split(',')) {
+        const [k, v] = p.split(':');
+        const num = parseFloat(v);
+        if (!Number.isNaN(num)) {
+          if (k.trim() === 'P') out.pitch = num;
+          if (k.trim() === 'R') out.roll = num;
         }
-        return out;
       }
-      return null;
+      return (typeof out.pitch === 'number' || typeof out.roll === 'number') ? out : null;
     }
 
     const clock = new THREE.Clock();
@@ -466,7 +373,6 @@
       updateMonitorScreen(clock.elapsedTime);
       movePlayer();
       controls.update();
-      updateAllowedTargetOnly();
       renderer.render(scene, camera);
     }
     animate();
@@ -479,7 +385,7 @@
       try {
         const port = await navigator.serial.requestPort();
         await port.open({ baudRate: 115200 });
-        statusEl.textContent = 'الحالة: متصل بـ ESP32';
+        statusEl.textContent = 'الحالة: متصل بـ ESP32 (حركة فقط)';
 
         const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
         let buf = '';
@@ -491,16 +397,11 @@
           buf = lines.pop();
 
           for (const line of lines) {
-            const d = parseLine(line);
+            const d = parseMotionLine(line);
             if (!d) continue;
             if (typeof d.pitch === 'number') pitch = d.pitch;
             if (typeof d.roll === 'number') roll = d.roll;
-            if (d.touch !== undefined) {
-              grabbed = Number(d.touch) === 1 && !!allowedTarget;
-              touchEl.textContent = grabbed
-                ? 'حساس اللمس: 1 (ممسوك)'
-                : 'حساس اللمس: 0 (غير ممسوك)';
-            }
+            motionEl.textContent = `حساس الحركة: Pitch ${pitch.toFixed(1)}° | Roll ${roll.toFixed(1)}°`;
           }
         }
       } catch (_) {
