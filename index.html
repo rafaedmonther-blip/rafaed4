@@ -20,9 +20,42 @@
     select { background: #1e293b; color: #f8fafc; border: 1px solid #475569; }
     .line { font-size: 13px; color: #e2e8f0; }
     .hint { font-size: 11px; color: #94a3b8; line-height: 1.45; }
+
+    /* شاشة المونيتور الخاصة بالمريض في واجهة التحكم */
+    #monitorScreenBox {
+      position: fixed; top: 12px; left: 12px; z-index: 20;
+      background: #07111e; border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 10px; padding: 8px 10px; width: 250px;
+    }
+    #monitorHeader {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 12px; color: #38bdf8; margin-bottom: 6px; font-weight: bold;
+    }
+    #monitorVitals {
+      display: flex; justify-content: space-between; font-family: monospace;
+      font-size: 12px; margin-top: 4px;
+    }
+    .hr { color: #22c55e; }
+    .spo2 { color: #38bdf8; }
+    .co2 { color: #eab308; }
+    #ecgCanvas { width: 100%; height: 64px; display: block; border-radius: 6px; background: #040b14; }
   </style>
 </head>
 <body>
+  <!-- شاشة المونيتور الخاصة بالمريض (ثابتة ومقفلة ضد أي تفاعل) -->
+  <div id="monitorScreenBox">
+    <div id="monitorHeader">
+      <span>شاشة المونيتور</span>
+      <span>LIVE</span>
+    </div>
+    <canvas id="ecgCanvas" width="240" height="64"></canvas>
+    <div id="monitorVitals">
+      <span id="hrText" class="hr">HR: 74</span>
+      <span id="spo2Text" class="spo2">SpO2: 99%</span>
+      <span id="co2Text" class="co2">CO2: 36</span>
+    </div>
+  </div>
+
   <div id="hud">
     <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
@@ -32,7 +65,6 @@
       <option value="">اختر المجسم المراد التحكم به فقط</option>
     </select>
     <div class="hint">
-      • قراءات المونيتور معروضة مباشرة على الشاشة الزرقاء داخل الغرفة.<br>
       • لا يُلمس أو يُلتقط أي شيء في الغرفة ما عدا القطعة التي تحددها.<br>
       • المشي والدوران: WASD أو الأسهم + الماوس + حساس الحركة.<br>
       • حساس اللمس (Touch = 1): يمسك القطعة المحددة فقط.
@@ -78,152 +110,48 @@
     const touchEl = document.getElementById('touchInfo');
     const partSelect = document.getElementById('partSelect');
 
+    // رسم موجة ECG وقراءات المونيتور في الشاشة الخاصة به
+    const ecgCanvas = document.getElementById('ecgCanvas');
+    const ecgCtx = ecgCanvas.getContext('2d');
+    const hrText = document.getElementById('hrText');
+    const spo2Text = document.getElementById('spo2Text');
+    const co2Text = document.getElementById('co2Text');
+
+    function updateMonitorScreen(t) {
+      const hr = Math.round(74 + Math.sin(t * 0.8) * 3);
+      const spo2 = Math.round(99 + Math.sin(t * 0.5) * 0.5);
+      const co2 = Math.round(36 + Math.cos(t * 0.7) * 2);
+
+      hrText.textContent = `HR: ${hr}`;
+      spo2Text.textContent = `SpO2: ${spo2}%`;
+      co2Text.textContent = `CO2: ${co2}`;
+
+      ecgCtx.fillStyle = '#040b14';
+      ecgCtx.fillRect(0, 0, ecgCanvas.width, ecgCanvas.height);
+
+      ecgCtx.strokeStyle = '#22c55e';
+      ecgCtx.lineWidth = 2;
+      ecgCtx.beginPath();
+      for (let x = 0; x < ecgCanvas.width; x++) {
+        const p = ((x / ecgCanvas.width) * Math.PI * 6 + t * 4) % (Math.PI * 2);
+        let y = 34;
+        if (p > 1.0 && p < 1.2) y = 12;
+        else if (p >= 1.2 && p < 1.4) y = 52;
+        if (x === 0) ecgCtx.moveTo(x, y);
+        else ecgCtx.lineTo(x, y);
+      }
+      ecgCtx.stroke();
+    }
+
+    // القطعة الوحيدة المسموح لمسها والتحكم بها
     let worldRoot = null;
     let allowedTarget = null;
     let grabbed = false;
     let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
     const itemsById = new Map();
-    const lockedMeshes = new Set();
-
-    // =========================================================
-    // شاشة المونيتور السريرية الحية على الشاشة الزرقاء في المشهد
-    // =========================================================
-    const monCanvas = document.createElement('canvas');
-    monCanvas.width = 768;
-    monCanvas.height = 448;
-    const monCtx = monCanvas.getContext('2d');
-    const monTex = new THREE.CanvasTexture(monCanvas);
-    monTex.colorSpace = THREE.SRGBColorSpace;
-
-    // لوحة شاشة المونيتور الأمامية في مكان الشاشة الزرقاء بالخلفية
-    const screenPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.18, 0.72),
-      new THREE.MeshBasicMaterial({ map: monTex })
-    );
-    screenPlane.position.set(0.18, 2.02, -2.05);
-    scene.add(screenPlane);
-    lockedMeshes.add(screenPlane);
-
-    function drawClinicalMonitor(t) {
-      const hr = Math.round(74 + Math.sin(t * 0.9) * 3);
-      const spo2 = Math.min(100, Math.max(96, Math.round(99 + Math.sin(t * 0.5) * 0.6)));
-      const etco2 = Math.round(36 + Math.cos(t * 0.7) * 2);
-      const sys = Math.round(118 + Math.sin(t * 0.4) * 3);
-      const dia = Math.round(76 + Math.cos(t * 0.4) * 2);
-
-      // خلفية مونيتور طبي داكنة حقيقية
-      monCtx.fillStyle = '#050c16';
-      monCtx.fillRect(0, 0, monCanvas.width, monCanvas.height);
-
-      // شبكة قياس دقيقة
-      monCtx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
-      monCtx.lineWidth = 1;
-      for (let x = 0; x <= 510; x += 32) {
-        monCtx.beginPath(); monCtx.moveTo(x, 0); monCtx.lineTo(x, monCanvas.height); monCtx.stroke();
-      }
-      for (let y = 0; y <= monCanvas.height; y += 32) {
-        monCtx.beginPath(); monCtx.moveTo(0, y); monCtx.lineTo(510, y); monCtx.stroke();
-      }
-
-      // 1) موجة ECG خضراء (Lead II)
-      monCtx.fillStyle = '#22c55e';
-      monCtx.font = 'bold 16px monospace';
-      monCtx.fillText('ECG II', 16, 26);
-
-      monCtx.strokeStyle = '#22c55e';
-      monCtx.lineWidth = 3;
-      monCtx.beginPath();
-      for (let x = 0; x < 480; x++) {
-        const phase = ((x / 480) * Math.PI * 8 + t * 4.5) % (Math.PI * 2);
-        let spike = 0;
-        if (phase > 0.7 && phase < 0.95) spike = -10;
-        else if (phase >= 0.95 && phase < 1.1) spike = 14;
-        else if (phase >= 1.1 && phase < 1.28) spike = -68;
-        else if (phase >= 1.28 && phase < 1.45) spike = 24;
-        else if (phase > 2.0 && phase < 2.55) spike = -16;
-
-        const y = 105 + spike;
-        if (x === 0) monCtx.moveTo(16 + x, y);
-        else monCtx.lineTo(16 + x, y);
-      }
-      monCtx.stroke();
-
-      // 2) موجة SpO2 زرقاء سماوية (Pleth)
-      monCtx.fillStyle = '#38bdf8';
-      monCtx.font = 'bold 16px monospace';
-      monCtx.fillText('PLETH', 16, 178);
-
-      monCtx.strokeStyle = '#38bdf8';
-      monCtx.lineWidth = 2.8;
-      monCtx.beginPath();
-      for (let x = 0; x < 480; x++) {
-        const c = (((x / 480) * 5 + t * 1.1) % 1 + 1) % 1;
-        const pulse = Math.pow(Math.sin(Math.min(1, c * 1.35) * Math.PI), 2);
-        const y = 255 - pulse * 46;
-        if (x === 0) monCtx.moveTo(16 + x, y);
-        else monCtx.lineTo(16 + x, y);
-      }
-      monCtx.stroke();
-
-      // 3) موجة EtCO2 صفراء (Capnography)
-      monCtx.fillStyle = '#eab308';
-      monCtx.font = 'bold 16px monospace';
-      monCtx.fillText('CO2 (mmHg)', 16, 305);
-
-      monCtx.strokeStyle = '#eab308';
-      monCtx.lineWidth = 2.8;
-      monCtx.beginPath();
-      for (let x = 0; x < 480; x++) {
-        const c = (((x / 480) * 4 + t * 0.55) % 1 + 1) % 1;
-        let wy = 395;
-        if (c > 0.15 && c < 0.52) wy = 345;
-        else if (c >= 0.52 && c < 0.62) wy = 345 + ((c - 0.52) / 0.1) * 50;
-        if (x === 0) monCtx.moveTo(16 + x, wy);
-        else monCtx.lineTo(16 + x, wy);
-      }
-      monCtx.stroke();
-
-      // العمود الأيمن: القراءات الرقمية للمونيتور
-      monCtx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
-      monCtx.lineWidth = 2;
-      monCtx.beginPath();
-      monCtx.moveTo(515, 0);
-      monCtx.lineTo(515, monCanvas.height);
-      monCtx.stroke();
-
-      // HR
-      monCtx.fillStyle = '#22c55e';
-      monCtx.font = 'bold 18px sans-serif';
-      monCtx.fillText('HR bpm', 532, 34);
-      monCtx.font = 'bold 58px monospace';
-      monCtx.fillText(`${hr}`, 532, 92);
-
-      // SpO2
-      monCtx.fillStyle = '#38bdf8';
-      monCtx.font = 'bold 18px sans-serif';
-      monCtx.fillText('SpO2 %', 532, 152);
-      monCtx.font = 'bold 50px monospace';
-      monCtx.fillText(`${spo2}`, 532, 204);
-
-      // EtCO2
-      monCtx.fillStyle = '#eab308';
-      monCtx.font = 'bold 18px sans-serif';
-      monCtx.fillText('etCO2', 532, 262);
-      monCtx.font = 'bold 46px monospace';
-      monCtx.fillText(`${etco2}`, 532, 310);
-
-      // NIBP
-      monCtx.fillStyle = '#f87171';
-      monCtx.font = 'bold 17px sans-serif';
-      monCtx.fillText('NIBP mmHg', 532, 362);
-      monCtx.font = 'bold 30px monospace';
-      monCtx.fillText(`${sys}/${dia}`, 532, 402);
-
-      monTex.needsUpdate = true;
-    }
 
     function selectAllowedTarget(obj) {
-      if (!obj || !obj.isMesh || lockedMeshes.has(obj)) return;
+      if (!obj || !obj.isMesh) return;
       allowedTarget = obj;
       grabbed = false;
       if (obj.userData.id) partSelect.value = obj.userData.id;
@@ -234,6 +162,7 @@
       if (obj) selectAllowedTarget(obj);
     });
 
+    // النقر يحدد فقط القطعة التي تختارها، ولا يلتقط أي شيء آخر تلقائياً
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let px = 0, py = 0;
@@ -246,7 +175,7 @@
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(worldRoot.children, true);
-      if (hits.length > 0 && hits[0].object && hits[0].object.isMesh && !lockedMeshes.has(hits[0].object)) {
+      if (hits.length > 0 && hits[0].object && hits[0].object.isMesh) {
         selectAllowedTarget(hits[0].object);
       }
     });
@@ -267,7 +196,7 @@
 
       let n = 1;
       root.traverse((child) => {
-        if (child.isMesh && !lockedMeshes.has(child)) {
+        if (child.isMesh) {
           const id = `obj_${n++}`;
           child.userData.id = id;
           itemsById.set(id, child);
@@ -289,6 +218,7 @@
       new OBJLoader().load('./untitled.obj', loadScene);
     });
 
+    // حركة اللاعب (الكيبورد + حساس الحركة فقط) دون أي تأثير على بقية الغرفة
     const keys = {};
     window.addEventListener('keydown', (e) => { keys[e.code] = true; });
     window.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -323,6 +253,7 @@
       }
     }
 
+    // يتحرك فقط المجسم المحدد عند تفعيل حساس اللمس (touch === 1)
     function updateAllowedTargetOnly() {
       if (!allowedTarget || !grabbed) return;
       const camDir = new THREE.Vector3();
@@ -357,7 +288,7 @@
     const clock = new THREE.Clock();
     function animate() {
       requestAnimationFrame(animate);
-      drawClinicalMonitor(clock.elapsedTime);
+      updateMonitorScreen(clock.elapsedTime);
       movePlayer();
       controls.update();
       updateAllowedTargetOnly();
