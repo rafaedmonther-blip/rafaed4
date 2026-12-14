@@ -3,14 +3,14 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>غرفة العمليات الكاملة - المونيتور وجهاز التخدير</title>
+  <title>غرفة العمليات - تحكم اللارنغوسكوب</title>
   <style>
     body { margin: 0; overflow: hidden; background: #0f172a; font-family: sans-serif; color: #f8fafc; }
     #hud {
       position: fixed; top: 12px; right: 12px; z-index: 20;
       background: rgba(15, 23, 42, 0.92); padding: 10px 14px; border-radius: 10px;
       border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
-      width: 320px;
+      width: 315px;
     }
     button, select {
       padding: 7px 10px; border: none; border-radius: 8px; font-family: inherit;
@@ -24,7 +24,7 @@
 </head>
 <body>
   <div id="hud">
-    <button id="connectBtn">ربط جهاز التحكم (USB Serial)</button>
+    <button id="connectBtn">ربط ESP32 (USB Serial)</button>
     <div id="status" class="line">الحالة: غير متصل</div>
     <div id="touchInfo" class="line">حساس اللمس: 0 (غير ممسوك)</div>
     <label class="line" for="partSelect">القطعة المسموح لمسها فقط:</label>
@@ -32,7 +32,7 @@
       <option value="">اختر المجسم المراد التحكم به فقط</option>
     </select>
     <div class="hint">
-      • شاشة المونيتور الحية مركّبة مباشرة على الشاشة الزرقاء بدون تداخل.<br>
+      • تم تحديث جهاز التخدير والمونيتور داخل المشهد.<br>
       • لا يُلمس أو يُلتقط أي شيء في الغرفة ما عدا القطعة التي تحددها.<br>
       • المشي والدوران: WASD أو الأسهم + الماوس + حساس الحركة.<br>
       • حساس اللمس (Touch = 1): يمسك القطعة المحددة فقط.
@@ -72,17 +72,11 @@
     controls.target.set(0, 1.0, -0.5);
     controls.update();
 
-    scene.add(new THREE.AmbientLight(0xffffff, 1.05));
-    scene.add(new THREE.HemisphereLight(0xf8fafc, 0x334155, 0.75));
-
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.25);
-    dirLight.position.set(4, 9, 5);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    dirLight.position.set(5, 10, 6);
     dirLight.castShadow = true;
     scene.add(dirLight);
-
-    const fillLight = new THREE.DirectionalLight(0xe2e8f0, 0.55);
-    fillLight.position.set(-5, 5, -4);
-    scene.add(fillLight);
 
     const statusEl = document.getElementById('status');
     const touchEl = document.getElementById('touchInfo');
@@ -96,8 +90,29 @@
     const lockedMeshes = new Set();
 
     // =========================================================
-    // 1) شاشة المونيتور السريرية الحية فوق الشاشة الزرقاء القديمة (بدون تداخل)
+    // 1) المونيتور السريري الحقيقي (هيكل + شاشة حية)
     // =========================================================
+    const monitorGroup = new THREE.Group();
+    monitorGroup.name = 'ClinicalMonitor';
+
+    const monBezel = new THREE.Mesh(
+      new THREE.BoxGeometry(1.26, 0.80, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.45, metalness: 0.25 })
+    );
+    monBezel.position.set(0.18, 2.02, -2.095);
+    monBezel.castShadow = true;
+    monBezel.receiveShadow = true;
+    monitorGroup.add(monBezel);
+    lockedMeshes.add(monBezel);
+
+    const monStand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035, 0.05, 0.35, 24),
+      new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.35, metalness: 0.75 })
+    );
+    monStand.position.set(0.18, 1.50, -2.10);
+    monitorGroup.add(monStand);
+    lockedMeshes.add(monStand);
+
     const monCanvas = document.createElement('canvas');
     monCanvas.width = 768;
     monCanvas.height = 448;
@@ -107,16 +122,13 @@
 
     const screenPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(1.18, 0.72),
-      new THREE.MeshBasicMaterial({
-        map: monTex,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2
-      })
+      new THREE.MeshBasicMaterial({ map: monTex })
     );
-    screenPlane.position.set(0.18, 2.02, -2.035);
-    scene.add(screenPlane);
+    screenPlane.position.set(0.18, 2.02, -2.05);
+    monitorGroup.add(screenPlane);
     lockedMeshes.add(screenPlane);
+
+    scene.add(monitorGroup);
 
     function drawClinicalMonitor(t) {
       const hr = Math.round(74 + Math.sin(t * 0.9) * 3);
@@ -231,7 +243,7 @@
     }
 
     // =========================================================
-    // 2) جهاز التخدير ثلاثي الأبعاد الجديد
+    // 2) جهاز التخدير ثلاثي الأبعاد الجديد (بديل الجهاز القديم)
     // =========================================================
     function buildAnesthesiaMachine() {
       const group = new THREE.Group();
@@ -308,6 +320,7 @@
         return addPart(new THREE.Mesh(g, m), cx, cy, z, name, m !== glass);
       }
 
+      // القاعدة والعجلات
       bx(860, 110, 700, dk, 1000, 1755, 0, 30, 'قاعدة جهاز التخدير');
       for (const px of [650, 1350]) {
         for (const z of [-250, 250]) {
@@ -317,11 +330,13 @@
         }
       }
 
+      // الهيكل العلوي والسطح والأدراج
       bx(565, 615, 560, wh, 1022, 1392, 0, 40, 'الوحدة العلوية للتخدير');
       bx(705, 185, 640, wh, 1032, 992, 0, 50, 'سطح العمل للتخدير');
       bx(605, 585, 520, wh, 1012, 607, 0, 30, 'خزانة الأدراج');
       bx(705, 85, 560, wh, 1012, 277, 0, 36, 'رف علوي');
 
+      // المبخّرات والفلوميترات والأنابيب وكيس التنفس
       for (const vx of [1180, 1440]) {
         bx(210, 250, 240, wh, vx, 800, 100, 24, 'مبخّر التخدير');
         cyl(36, 70, gr, vx, 650, 100, null, 'منظم المبخّر');
@@ -338,6 +353,7 @@
       bag.scale.set(0.85, 1.35, 0.85);
       addPart(bag, 520, 1320, 120, 'كيس التنفس');
 
+      // ضبط حجم وموقع الجهاز داخل غرفة العمليات
       group.scale.setScalar(1.0);
       group.position.set(-1.35, 0, -1.25);
       group.rotation.y = Math.PI * 0.25;
@@ -349,30 +365,24 @@
     scene.add(anesthesiaMachine);
 
     // =========================================================
-    // 3) تحميل غرفة العمليات الكاملة + تسجيل القطع القابلة للاختيار
+    // 3) اختيار القطعة المسموح لمسها والتحكم بها فقط
     // =========================================================
-    function registerSelectableMeshes() {
+    function registerSelectableMeshes(root) {
       partSelect.innerHTML = '<option value="">اختر المجسم المراد التحكم به فقط</option>';
       itemsById.clear();
 
-      const roots = [];
-      if (worldRoot) roots.push(worldRoot);
-      roots.push(anesthesiaMachine);
-
       let n = 1;
-      for (const root of roots) {
-        root.traverse((child) => {
-          if (child.isMesh && !lockedMeshes.has(child)) {
-            const id = `obj_${n++}`;
-            child.userData.id = id;
-            itemsById.set(id, child);
-            const opt = document.createElement('option');
-            opt.value = id;
-            opt.textContent = child.name || `مجسم ${n - 1}`;
-            partSelect.appendChild(opt);
-          }
-        });
-      }
+      root.traverse((child) => {
+        if (child.isMesh && !lockedMeshes.has(child)) {
+          const id = `obj_${n++}`;
+          child.userData.id = id;
+          itemsById.set(id, child);
+          const opt = document.createElement('option');
+          opt.value = id;
+          opt.textContent = child.name || `مجسم ${n - 1}`;
+          partSelect.appendChild(opt);
+        }
+      });
     }
 
     function selectAllowedTarget(obj) {
@@ -409,21 +419,7 @@
       }
     });
 
-    function loadOperatingRoom(root) {
-      root.traverse((child) => {
-        if (child.isMesh) {
-          child.castShadow = true;
-          child.receiveShadow = true;
-          if (child.material) {
-            if (Array.isArray(child.material)) {
-              child.material.forEach((m) => { m.side = THREE.DoubleSide; });
-            } else {
-              child.material.side = THREE.DoubleSide;
-            }
-          }
-        }
-      });
-
+    function loadRoomScene(root) {
       worldRoot = root;
       scene.add(root);
 
@@ -434,23 +430,26 @@
         minZ: box.min.z + 0.2, maxZ: box.max.z - 0.2
       };
 
-      registerSelectableMeshes();
+      const combined = new THREE.Group();
+      combined.add(root);
+      combined.add(anesthesiaMachine);
+      registerSelectableMeshes(combined);
     }
 
-    registerSelectableMeshes();
+    registerSelectableMeshes(anesthesiaMachine);
 
     const mtlLoader = new MTLLoader();
     mtlLoader.load('./untitled.mtl', (mats) => {
       mats.preload();
       const objLoader = new OBJLoader();
       objLoader.setMaterials(mats);
-      objLoader.load('./untitled.obj', loadOperatingRoom);
+      objLoader.load('./untitled.obj', loadRoomScene);
     }, undefined, () => {
-      new OBJLoader().load('./untitled.obj', loadOperatingRoom);
+      new OBJLoader().load('./untitled.obj', loadRoomScene);
     });
 
     // =========================================================
-    // 4) الحركة والتحكم بالقطعة المحددة فقط
+    // 4) الحركة والتحكم بـ ESP32
     // =========================================================
     const keys = {};
     window.addEventListener('keydown', (e) => { keys[e.code] = true; });
@@ -536,7 +535,7 @@
       try {
         const port = await navigator.serial.requestPort();
         await port.open({ baudRate: 115200 });
-        statusEl.textContent = 'الحالة: متصل';
+        statusEl.textContent = 'الحالة: متصل بـ ESP32';
 
         const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
         let buf = '';
