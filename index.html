@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي غرفة العمليات - untitled.obj + MPU-6050</title>
+  <title>محاكي غرفة العمليات - تحكم اليد (MPU-6050)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -81,21 +81,21 @@
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <h1>تحكم الكف (MPU-6050) - untitled.obj</h1>
+    <h1>تحكم اليد (MPU-6050 - USB)</h1>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
 
     <div class="btns">
       <button id="btn-serial">ربط USB (Serial)</button>
-      <button id="btn-ble">ربط Bluetooth</button>
       <button id="btn-cal" class="secondary">معايرة الكف (0)</button>
       <button id="btn-flip" class="secondary">عكس اتجاه</button>
     </div>
 
-    <div class="telemetry" id="telemetry">x: 0.00 | y: 0.00 | z: 0.00
+    <div class="telemetry" id="telemetry">ax: 0.00 | ay: 0.00 | az: 0.00
 pos: (0.00, 0.00, 0.00)</div>
 
     <div class="note">
-      • يمكنك إرسال البيانات عبر <code>window.parseHandLine("x,y,z")</code> أو WebSocket إلى <code>ws://localhost:81</code> أو أسهم الكيبورد للاختبار.
+      • أبقِ Serial Monitor مغلقاً بعد فتح المنفذ هنا.
+      <br>• أسهم الكيبورد / WASD تعمل كبديل اختبار سريع.
     </div>
   </div>
 
@@ -119,13 +119,12 @@ pos: (0.00, 0.00, 0.00)</div>
     const setStatus = (msg) => { statusEl.textContent = 'الحالة: ' + msg; };
 
     // ==========================================
-    // 1. إعدادات الكف والسرعة والقيود
+    // 1. إعدادات اليد والسرعة والقيود
     // ==========================================
     const HAND_CONFIG = {
       mtlFile: './untitled.mtl',
       objFile: './untitled.obj',
 
-      // إعدادات تُحدّث تلقائياً بعد تحميل الموديل، ويمكن تعديلها يدوياً
       roomMinX: -4.5,
       roomMaxX: 4.5,
       roomMinZ: -4.5,
@@ -136,20 +135,18 @@ pos: (0.00, 0.00, 0.00)</div>
       aboveBedOffset: 0.22, // أعلى بقليل من السدية
 
       actorRadius: 0.30,
-      moveSpeed: 1.20,      // سرعة بطيئة ومضبوطة
-      smoothing: 0.10,      // تنعيم حركة الكف
-      deadzone: 0.12,       // منع الاهتزاز الطفيف
-      sensitivity: 1.35,    // حساسية حركة الكف
+      moveSpeed: 1.20,      // حركة بطيئة ومضبوطة
+      smoothing: 0.10,      // تنعيم حركة اليد
+      deadzone: 0.12,       // منع الاهتزاز البسيط
+      sensitivity: 1.40,    // حساسية حركة اليد
       invertX: 1,
       invertZ: 1
     };
 
-    // مناطق منع الصعود فوقها أو اختراقها (السرير والأجهزة)
-    // تُستخرج تلقائياً من قطع الموديل إذا وُجدت، بالإضافة لأي منطقة تضيفها هنا
     const obstacleBoxes = [];
 
     // ==========================================
-    // 2. المشهد، الكاميرا، الإضاءة، والتحكم بالكاميرا
+    // 2. المشهد، الكاميرا، الإضاءة، ورسم اليد
     // ==========================================
     const container = document.getElementById('canvas-wrap');
     const scene = new THREE.Scene();
@@ -178,23 +175,53 @@ pos: (0.00, 0.00, 0.00)</div>
     fillLight.position.set(-5, 5, -5);
     scene.add(fillLight);
 
-    // مؤشر اللاعب / الكف في المشهد
-    const actorGroup = new THREE.Group();
-    const actorSphere = new THREE.Mesh(
-      new THREE.SphereGeometry(0.22, 24, 24),
-      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35 })
-    );
-    actorSphere.castShadow = true;
-    actorGroup.add(actorSphere);
+    // بناء مجسم يد (كف + معصم + 4 أصابع + إبهام) يشير للأمام نحو -Z
+    function createHandModel() {
+      const handGroup = new THREE.Group();
+      const skinMat = new THREE.MeshStandardMaterial({
+        color: 0xf1c27d,
+        roughness: 0.55,
+        metalness: 0.05
+      });
 
-    const actorTip = new THREE.Mesh(
-      new THREE.ConeGeometry(0.10, 0.24, 16),
-      new THREE.MeshStandardMaterial({ color: 0xef4444 })
-    );
-    actorTip.rotation.x = -Math.PI / 2;
-    actorTip.position.set(0, 0, -0.28);
-    actorGroup.add(actorTip);
-    scene.add(actorGroup);
+      // راحة الكف
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.07, 0.26), skinMat);
+      palm.castShadow = true;
+      handGroup.add(palm);
+
+      // المعصم / الساعد القصير خلف الكف (+Z)
+      const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.16, 16), skinMat);
+      wrist.rotation.x = Math.PI / 2;
+      wrist.position.set(0, -0.01, 0.20);
+      wrist.castShadow = true;
+      handGroup.add(wrist);
+
+      // الأصابع الأربعة للأمام (-Z)
+      const fingerLengths = [0.15, 0.17, 0.16, 0.13];
+      const fingerXOffsets = [-0.105, -0.035, 0.035, 0.105];
+
+      for (let i = 0; i < 4; i++) {
+        const len = fingerLengths[i];
+        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, len, 6, 12), skinMat);
+        finger.rotation.x = Math.PI / 2;
+        finger.position.set(fingerXOffsets[i], 0.005, -(0.13 + len * 0.5));
+        finger.castShadow = true;
+        handGroup.add(finger);
+      }
+
+      // الإبهام على الجانب الأيمن (+X) مائلاً للأمام
+      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, 0.11, 6, 12), skinMat);
+      thumb.rotation.z = -Math.PI / 3;
+      thumb.rotation.y = 0.35;
+      thumb.position.set(0.17, 0.0, -0.02);
+      thumb.castShadow = true;
+      handGroup.add(thumb);
+
+      return handGroup;
+    }
+
+    const handActor = createHandModel();
+    scene.add(handActor);
 
     const actorPos = new THREE.Vector3(0, 1.1, 1.5);
     const actorVel = new THREE.Vector3(0, 0, 0);
@@ -220,7 +247,6 @@ pos: (0.00, 0.00, 0.00)</div>
         fullBox.getSize(size);
         fullBox.getCenter(center);
 
-        // جعل الأرضية عند Y = 0 وتوسيط الغرفة أفقياً لتسهيل الحدود
         rootObj.position.x -= center.x;
         rootObj.position.z -= center.z;
         rootObj.position.y -= fullBox.min.y;
@@ -236,7 +262,6 @@ pos: (0.00, 0.00, 0.00)</div>
         HAND_CONFIG.floorY = adjustedBox.min.y;
         HAND_CONFIG.ceilingY = adjustedBox.max.y;
 
-        // تقدير ارتفاع السدية واستخراج العوائق الداخلية (مثل السرير والأجهزة)
         obstacleBoxes.length = 0;
         let detectedBedTop = HAND_CONFIG.floorY + 0.85;
         let foundBedCandidate = false;
@@ -264,7 +289,6 @@ pos: (0.00, 0.00, 0.00)</div>
               topY: b.max.y
             });
 
-            // اعتبار جسم متوسط الارتفاع قريب من المنتصف كمرشح للسدية
             const distFromCenter = Math.hypot((b.min.x + b.max.x) * 0.5, (b.min.z + b.max.z) * 0.5);
             if (!foundBedCandidate && b.max.y >= 0.55 && b.max.y <= 1.45 && distFromCenter < Math.max(size.x, size.z) * 0.45) {
               detectedBedTop = b.max.y;
@@ -275,7 +299,6 @@ pos: (0.00, 0.00, 0.00)</div>
 
         HAND_CONFIG.bedTopY = detectedBedTop;
 
-        // ضبط الكاميرا ونقطة البداية تلقائياً حسب حجم الغرفة
         const maxDim = Math.max(size.x, size.z, 2);
         camera.position.set(0, Math.min(HAND_CONFIG.ceilingY * 0.85, maxDim * 0.65), maxDim * 0.85);
         controls.target.set(0, HAND_CONFIG.bedTopY, 0);
@@ -287,7 +310,7 @@ pos: (0.00, 0.00, 0.00)</div>
           Math.min(HAND_CONFIG.roomMaxZ - 0.6, 1.5)
         );
         actorPos.copy(applyConstraints(actorPos));
-        actorGroup.position.copy(actorPos);
+        handActor.position.copy(actorPos);
       }
     }
 
@@ -337,7 +360,7 @@ pos: (0.00, 0.00, 0.00)</div>
     loadSceneFiles();
 
     // ==========================================
-    // 4. استقبال بيانات الكف (MPU-6050) والمعايرة
+    // 4. استقبال بيانات الكف عبر USB (Web Serial)
     // ==========================================
     let rawX = 0, rawY = 0, rawZ = 0;
     let calX = 0, calY = 0, calZ = 0;
@@ -365,17 +388,6 @@ pos: (0.00, 0.00, 0.00)</div>
     window.parseHandLine = function (line) {
       const clean = String(line || '').trim();
       if (!clean) return;
-      if (clean.startsWith('{')) {
-        try {
-          const obj = JSON.parse(clean);
-          window.updateHandSensor(
-            obj.x ?? obj.ax ?? obj.roll ?? 0,
-            obj.y ?? obj.ay ?? obj.pitch ?? 0,
-            obj.z ?? obj.az ?? 0
-          );
-          return;
-        } catch (_) {}
-      }
       const nums = clean.match(/-?\d+(\.\d+)?/g);
       if (nums && nums.length >= 2) {
         window.updateHandSensor(
@@ -390,10 +402,9 @@ pos: (0.00, 0.00, 0.00)</div>
     document.getElementById('btn-flip').addEventListener('click', () => {
       HAND_CONFIG.invertX *= -1;
       HAND_CONFIG.invertZ *= -1;
-      setStatus('تم تبديل اتجاه حركة الكف');
+      setStatus('تم تبديل اتجاه حركة اليد');
     });
 
-    // اتصال USB (Web Serial)
     document.getElementById('btn-serial').addEventListener('click', async () => {
       if (!('serial' in navigator)) {
         setStatus('المتصفح لا يدعم Web Serial — استخدم Chrome أو Edge');
@@ -419,29 +430,6 @@ pos: (0.00, 0.00, 0.00)</div>
         setStatus('فشل اتصال USB: ' + e.message);
       }
     });
-
-    // اتصال Bluetooth (Web Bluetooth)
-    document.getElementById('btn-ble').addEventListener('click', async () => {
-      if (!('bluetooth' in navigator)) {
-        setStatus('المتصفح لا يدعم Web Bluetooth');
-        return;
-      }
-      try {
-        const device = await navigator.bluetooth.requestDevice({
-          acceptAllDevices: true,
-          optionalServices: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e']
-        });
-        setStatus('تم اختيار جهاز البلوتوث: ' + (device.name || 'ESP32'));
-      } catch (e) {
-        setStatus('تعذر البلوتوث: ' + e.message);
-      }
-    });
-
-    // دعم WebSocket اختياري إذا أرسلت من واجهة/سيرفر آخر
-    try {
-      const ws = new WebSocket('ws://localhost:81');
-      ws.onmessage = (ev) => window.parseHandLine(String(ev.data));
-    } catch (_) {}
 
     window.addEventListener('keydown', (e) => {
       if (e.key in keys) keys[e.key] = true;
@@ -519,14 +507,14 @@ pos: (0.00, 0.00, 0.00)</div>
       actorPos.z += actorVel.z * dt;
       applyConstraints(actorPos);
 
-      actorGroup.position.copy(actorPos);
+      handActor.position.copy(actorPos);
       if (actorVel.lengthSq() > 0.002) {
-        actorGroup.rotation.y = Math.atan2(-actorVel.x, -actorVel.z);
+        handActor.rotation.y = Math.atan2(-actorVel.x, -actorVel.z);
       }
 
       controls.update();
       telemetryEl.textContent =
-        `x: ${rawX.toFixed(2)} | y: ${rawY.toFixed(2)} | z: ${rawZ.toFixed(2)}\n` +
+        `ax: ${rawX.toFixed(2)} | ay: ${rawY.toFixed(2)} | az: ${rawZ.toFixed(2)}\n` +
         `pos: (${actorPos.x.toFixed(2)}, ${actorPos.y.toFixed(2)}, ${actorPos.z.toFixed(2)})`;
 
       renderer.render(scene, camera);
