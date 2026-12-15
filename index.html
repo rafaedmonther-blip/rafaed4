@@ -3,415 +3,483 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>غرفة العمليات - تحكم MPU-6050</title>
+  <title>محاكي غرفة العمليات - MPU-6050</title>
   <style>
-    body { margin: 0; overflow: hidden; background: #0f172a; font-family: sans-serif; color: #f8fafc; }
-    #hud {
-      position: fixed; top: 12px; right: 12px; z-index: 20;
-      background: rgba(15, 23, 42, 0.92); padding: 10px 14px; border-radius: 10px;
-      border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 6px;
-      width: 315px;
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0d131a;
+      color: #eef4fa;
+      font-family: Tahoma, Arial, sans-serif;
+      overflow: hidden;
+    }
+    #canvas-wrap {
+      width: 100vw;
+      height: 100vh;
+    }
+    .hud {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      z-index: 10;
+      background: rgba(15, 23, 34, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      padding: 12px 14px;
+      width: 320px;
+      backdrop-filter: blur(8px);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .hud h1 {
+      font-size: 15px;
+      margin-bottom: 6px;
+      color: #67e8f9;
+    }
+    .status {
+      margin: 6px 0 10px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.06);
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
     }
     button {
-      padding: 7px 10px; border: none; border-radius: 8px; font-family: inherit;
-      cursor: pointer; background: #0284c7; color: #fff; font-weight: bold;
+      background: #0284c7;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      cursor: pointer;
     }
     button:hover { background: #0369a1; }
-    .line { font-size: 13px; color: #e2e8f0; }
-    .hint { font-size: 11px; color: #94a3b8; line-height: 1.45; }
-
-    /* شاشة المونيتور الخاصة بالمريض في واجهة التحكم */
-    #monitorScreenBox {
-      position: fixed; top: 12px; left: 12px; z-index: 20;
-      background: #07111e; border: 1px solid rgba(56, 189, 248, 0.35);
-      border-radius: 10px; padding: 8px 10px; width: 250px;
+    button.secondary { background: #334155; }
+    button.secondary:hover { background: #475569; }
+    .telemetry {
+      font-family: Consolas, monospace;
+      direction: ltr;
+      text-align: left;
+      font-size: 12px;
+      color: #a5f3fc;
     }
-    #monitorHeader {
-      display: flex; justify-content: space-between; align-items: center;
-      font-size: 12px; color: #38bdf8; margin-bottom: 6px; font-weight: bold;
+    .note {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #94a3b8;
     }
-    #monitorVitals {
-      display: flex; justify-content: space-between; font-family: monospace;
-      font-size: 12px; margin-top: 4px;
-    }
-    .hr { color: #22c55e; }
-    .spo2 { color: #38bdf8; }
-    .co2 { color: #eab308; }
-    #ecgCanvas { width: 100%; height: 64px; display: block; border-radius: 6px; background: #040b14; }
   </style>
 </head>
 <body>
-  <!-- شاشة المونيتور الخاصة بالمريض (ثابتة ومقفلة ضد أي تفاعل) -->
-  <div id="monitorScreenBox">
-    <div id="monitorHeader">
-      <span>شاشة المونيتور</span>
-      <span>LIVE</span>
+  <div id="canvas-wrap"></div>
+
+  <div class="hud">
+    <h1>تحكم اليد بالحساس (MPU-6050)</h1>
+    <div id="status" class="status">الحالة: بانتظار الاتصال أو التحريك التجريبي</div>
+
+    <div class="btns">
+      <button id="btn-serial">ربط USB (Serial)</button>
+      <button id="btn-ble">ربط Bluetooth</button>
+      <button id="btn-cal" class="secondary">معايرة الصفر</button>
+      <button id="btn-demo" class="secondary">اختبار لوحة المفاتيح</button>
     </div>
-    <canvas id="ecgCanvas" width="240" height="64"></canvas>
-    <div id="monitorVitals">
-      <span id="hrText" class="hr">HR: 74</span>
-      <span id="spo2Text" class="spo2">SpO2: 99%</span>
-      <span id="co2Text" class="co2">CO2: 36</span>
+
+    <div class="telemetry" id="telemetry">
+      ax: 0.00 | ay: 0.00 | az: 0.00
+      pos: (0.00, 0.00, 0.00)
+    </div>
+
+    <div class="note">
+      • يمكنك تمرير بيانات الحساس أيضاً عبر WebSocket إلى <code>ws://localhost:81</code> أو استدعاء <code>window.setMPUData(ax, ay, az)</code> من كودك.
+      <br>• أسهم الكيبورد / WASD تعمل كبديل اختبار سريع.
     </div>
   </div>
 
-  <div id="hud">
-    <button id="connectBtn">ربط ESP32 (USB Serial)</button>
-    <div id="status" class="line">الحالة: غير متصل</div>
-    <div class="hint">
-      • المشي والدوران: WASD أو الأسهم + الماوس + حساس الحركة (MPU-6050).<br>
-      • بدون حساس لمس.
-    </div>
-  </div>
+  <!-- Three.js من CDN -->
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <script>
+    // ==========================================
+    // 1. إعدادات الغرفة والارتفاع والقيود
+    // ==========================================
+    const CONFIG = {
+      // أبعاد الغرفة الداخلية (عرض X وطول Z وارتفاع السقف Y)
+      roomHalfW: 5.5,
+      roomHalfD: 5.5,
+      ceilingY: 3.4,
+      wallThickness: 0.25,
 
-  <script type="importmap">
-    {
-      "imports": {
-        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
-        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
-      }
-    }
-  </script>
+      // نصف قطر الجسم/الأداة لمنع الالتصاق أو اختراق الجدران والأجسام
+      actorRadius: 0.35,
 
-  <script type="module">
-    import * as THREE from 'three';
-    import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
-    import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
-    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+      // ارتفاع السدية/السرير + مقدار الارتفاع الإضافي فوق السدية
+      bedTopY: 0.85,
+      aboveBedOffset: 0.22, // أعلى بقليل من السدية
 
+      // سرعة حركة بطيئة وسلسة
+      moveSpeed: 1.35,      // متر/ثانية كحد أقصى (بطيئة ومضبوطة)
+      smoothing: 0.10,      // تنعيم الحركة
+      tiltDeadzone: 0.12,   // منطقة ميتة لمنع الاهتزاز العشوائي
+      tiltSensitivity: 1.4  // حساسية إمالة اليد
+    };
+
+    const TARGET_Y = CONFIG.bedTopY + CONFIG.aboveBedOffset;
+
+    // مناطق ممنوع الصعود فوقها أو اختراقها على الأرض (السرير والأجهزة)
+    // كل عنصر: { minX, maxX, minZ, maxZ, topY, label }
+    const NO_CLIMB_ZONES = [
+      { minX: -1.4, maxX: 1.4, minZ: -2.2, maxZ: 0.2, topY: CONFIG.bedTopY, label: 'Bed' },
+      { minX: 2.2,  maxX: 3.4, minZ: -1.8, maxZ: -0.6, topY: 1.5, label: 'MonitorCart' },
+      { minX: -3.4, maxX: -2.2, minZ: 1.2, maxZ: 2.4, topY: 1.4, label: 'AnesthesiaMachine' }
+    ];
+
+    // ==========================================
+    // 2. بناء المشهد والعالم (غرفة، جدران، سرير، أجهزة، أداة/شخصية)
+    // ==========================================
+    const container = document.getElementById('canvas-wrap');
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x1b263b);
+    scene.background = new THREE.Color(0x111827);
 
-    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 500);
-    camera.position.set(0, 1.75, 3.0);
+    const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 4.6, 7.2);
+    camera.lookAt(0, TARGET_Y, -0.5);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    document.body.appendChild(renderer.domElement);
+    container.appendChild(renderer.domElement);
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.target.set(0, 1.0, -0.5);
-    controls.update();
+    // إضاءة
+    const ambient = new THREE.AmbientLight(0xffffff, 0.75);
+    scene.add(ambient);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
-    dirLight.position.set(5, 10, 6);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    dirLight.position.set(4, 8, 5);
     dirLight.castShadow = true;
     scene.add(dirLight);
 
-    const statusEl = document.getElementById('status');
+    // أرضية الغرفة
+    const floorGeo = new THREE.PlaneGeometry(CONFIG.roomHalfW * 2, CONFIG.roomHalfD * 2);
+    const floorMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.8 });
+    const floor = new THREE.Mesh(floorGeo, floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    scene.add(floor);
 
-    // رسم موجة ECG وقراءات المونيتور في الشاشة الخاصة به
-    const ecgCanvas = document.getElementById('ecgCanvas');
-    const ecgCtx = ecgCanvas.getContext('2d');
-    const hrText = document.getElementById('hrText');
-    const spo2Text = document.getElementById('spo2Text');
-    const co2Text = document.getElementById('co2Text');
+    // شبكة توجيه خفيفة على الأرض
+    const grid = new THREE.GridHelper(CONFIG.roomHalfW * 2, 22, 0x38bdf8, 0x263449);
+    grid.position.y = 0.005;
+    scene.add(grid);
 
-    // كانفاس شاشة المونيتور السريري داخل المونيتور الثلاثي الأبعاد
-    const realMonCanvas = document.createElement('canvas');
-    realMonCanvas.width = 640;
-    realMonCanvas.height = 384;
-    const realMonCtx = realMonCanvas.getContext('2d');
-    const realMonTex = new THREE.CanvasTexture(realMonCanvas);
-    realMonTex.colorSpace = THREE.SRGBColorSpace;
+    // جدران الغرفة (4 جدران مغلقة حول الغرفة)
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.7 });
+    const wallH = CONFIG.ceilingY;
 
-    // مجسم المونيتور الطبي الحقيقي المرتب في مكانه المخصص
-    const realMonitorGroup = new THREE.Group();
-    realMonitorGroup.name = 'RealPatientMonitor';
-    realMonitorGroup.position.set(0.18, 2.02, -2.04);
-
-    const bodyMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.15 });
-    const bezelMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.25 });
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.3, metalness: 0.8 });
-
-    function addMonitorPart(mesh) {
+    function createWall(w, h, d, x, y, z) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+      mesh.position.set(x, y, z);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      realMonitorGroup.add(mesh);
+      scene.add(mesh);
+      return mesh;
     }
 
-    const monChassis = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.78, 0.11), bodyMat);
-    monChassis.position.set(0, 0, -0.055);
-    addMonitorPart(monChassis);
+    // جدار خلفي (شمال -Z)، أمامي (جنوب +Z)، يسار (-X)، يمين (+X)
+    createWall(CONFIG.roomHalfW * 2 + CONFIG.wallThickness * 2, wallH, CONFIG.wallThickness, 0, wallH / 2, -CONFIG.roomHalfD - CONFIG.wallThickness / 2);
+    createWall(CONFIG.roomHalfW * 2 + CONFIG.wallThickness * 2, wallH, CONFIG.wallThickness, 0, wallH / 2,  CONFIG.roomHalfD + CONFIG.wallThickness / 2);
+    createWall(CONFIG.wallThickness, wallH, CONFIG.roomHalfD * 2, -CONFIG.roomHalfW - CONFIG.wallThickness / 2, wallH / 2, 0);
+    createWall(CONFIG.wallThickness, wallH, CONFIG.roomHalfD * 2,  CONFIG.roomHalfW + CONFIG.wallThickness / 2, wallH / 2, 0);
 
-    const monFrame = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.72, 0.025), bezelMat);
-    monFrame.position.set(0, 0, 0.005);
-    addMonitorPart(monFrame);
-
-    const monDisplayScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.08, 0.64),
-      new THREE.MeshBasicMaterial({ map: realMonTex })
+    // سقف مرجعي خفيف (شبه شفاف لعدم حجب الرؤية مع توضيح حد السقف)
+    const ceilingMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(CONFIG.roomHalfW * 2, CONFIG.roomHalfD * 2),
+      new THREE.MeshBasicMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.06, side: THREE.DoubleSide })
     );
-    monDisplayScreen.position.set(-0.02, 0, 0.019);
-    realMonitorGroup.add(monDisplayScreen);
+    ceilingMesh.rotation.x = Math.PI / 2;
+    ceilingMesh.position.y = CONFIG.ceilingY;
+    scene.add(ceilingMesh);
 
-    for (let i = 0; i < 4; i++) {
-      const btn = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.014, 0.014, 0.02, 16),
-        new THREE.MeshStandardMaterial({
-          color: i === 0 ? 0x22c55e : 0x38bdf8,
-          roughness: 0.3,
-          metalness: 0.2
-        })
+    // بناء السدية والأجهزة من مناطق المنع
+    NO_CLIMB_ZONES.forEach((zone) => {
+      const w = zone.maxX - zone.minX;
+      const d = zone.maxZ - zone.minZ;
+      const h = zone.topY;
+      const cx = (zone.minX + zone.maxX) / 2;
+      const cz = (zone.minZ + zone.maxZ) / 2;
+      const color = zone.label === 'Bed' ? 0x0284c7 : 0x475569;
+
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({ color, roughness: 0.6 })
       );
-      btn.rotation.x = Math.PI / 2;
-      btn.position.set(0.555, 0.18 - i * 0.11, 0.02);
-      addMonitorPart(btn);
-    }
-
-    const armJoint = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.09, 24), metalMat);
-    armJoint.position.set(0, 0, -0.12);
-    addMonitorPart(armJoint);
-
-    const armPole = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.42, 24), metalMat);
-    armPole.position.set(0, -0.31, -0.13);
-    addMonitorPart(armPole);
-
-    scene.add(realMonitorGroup);
-
-    function updateMonitorScreen(t) {
-      const hr = Math.round(74 + Math.sin(t * 0.8) * 3);
-      const spo2 = Math.round(99 + Math.sin(t * 0.5) * 0.5);
-      const co2 = Math.round(36 + Math.cos(t * 0.7) * 2);
-      const sys = Math.round(118 + Math.sin(t * 0.4) * 3);
-      const dia = Math.round(76 + Math.cos(t * 0.4) * 2);
-
-      hrText.textContent = `HR: ${hr}`;
-      spo2Text.textContent = `SpO2: ${spo2}%`;
-      co2Text.textContent = `CO2: ${co2}`;
-
-      ecgCtx.fillStyle = '#040b14';
-      ecgCtx.fillRect(0, 0, ecgCanvas.width, ecgCanvas.height);
-
-      ecgCtx.strokeStyle = '#22c55e';
-      ecgCtx.lineWidth = 2;
-      ecgCtx.beginPath();
-      for (let x = 0; x < ecgCanvas.width; x++) {
-        const p = ((x / ecgCanvas.width) * Math.PI * 6 + t * 4) % (Math.PI * 2);
-        let y = 34;
-        if (p > 1.0 && p < 1.2) y = 12;
-        else if (p >= 1.2 && p < 1.4) y = 52;
-        if (x === 0) ecgCtx.moveTo(x, y);
-        else ecgCtx.lineTo(x, y);
-      }
-      ecgCtx.stroke();
-
-      realMonCtx.fillStyle = '#050d18';
-      realMonCtx.fillRect(0, 0, realMonCanvas.width, realMonCanvas.height);
-
-      realMonCtx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
-      realMonCtx.lineWidth = 1;
-      for (let x = 0; x <= 430; x += 32) {
-        realMonCtx.beginPath(); realMonCtx.moveTo(x, 0); realMonCtx.lineTo(x, realMonCanvas.height); realMonCtx.stroke();
-      }
-      for (let y = 0; y <= realMonCanvas.height; y += 32) {
-        realMonCtx.beginPath(); realMonCtx.moveTo(0, y); realMonCtx.lineTo(430, y); realMonCtx.stroke();
-      }
-
-      realMonCtx.fillStyle = '#22c55e';
-      realMonCtx.font = 'bold 15px monospace';
-      realMonCtx.fillText('ECG II', 14, 24);
-      realMonCtx.strokeStyle = '#22c55e';
-      realMonCtx.lineWidth = 2.6;
-      realMonCtx.beginPath();
-      for (let x = 0; x < 405; x++) {
-        const p = ((x / 405) * Math.PI * 7 + t * 4.2) % (Math.PI * 2);
-        let spike = 0;
-        if (p > 0.8 && p < 1.0) spike = -8;
-        else if (p >= 1.0 && p < 1.18) spike = -56;
-        else if (p >= 1.18 && p < 1.36) spike = 22;
-        else if (p > 2.0 && p < 2.5) spike = -14;
-        const y = 92 + spike;
-        if (x === 0) realMonCtx.moveTo(14 + x, y);
-        else realMonCtx.lineTo(14 + x, y);
-      }
-      realMonCtx.stroke();
-
-      realMonCtx.fillStyle = '#38bdf8';
-      realMonCtx.fillText('PLETH', 14, 162);
-      realMonCtx.strokeStyle = '#38bdf8';
-      realMonCtx.beginPath();
-      for (let x = 0; x < 405; x++) {
-        const c = (((x / 405) * 5 + t * 1.1) % 1 + 1) % 1;
-        const pulse = Math.pow(Math.sin(Math.min(1, c * 1.35) * Math.PI), 2);
-        const y = 230 - pulse * 38;
-        if (x === 0) realMonCtx.moveTo(14 + x, y);
-        else realMonCtx.lineTo(14 + x, y);
-      }
-      realMonCtx.stroke();
-
-      realMonCtx.fillStyle = '#eab308';
-      realMonCtx.fillText('etCO2', 14, 272);
-      realMonCtx.strokeStyle = '#eab308';
-      realMonCtx.beginPath();
-      for (let x = 0; x < 405; x++) {
-        const c = (((x / 405) * 4 + t * 0.55) % 1 + 1) % 1;
-        let wy = 345;
-        if (c > 0.15 && c < 0.52) wy = 300;
-        else if (c >= 0.52 && c < 0.62) wy = 300 + ((c - 0.52) / 0.1) * 45;
-        if (x === 0) realMonCtx.moveTo(14 + x, wy);
-        else realMonCtx.lineTo(14 + x, wy);
-      }
-      realMonCtx.stroke();
-
-      realMonCtx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
-      realMonCtx.lineWidth = 2;
-      realMonCtx.beginPath();
-      realMonCtx.moveTo(435, 0);
-      realMonCtx.lineTo(435, realMonCanvas.height);
-      realMonCtx.stroke();
-
-      realMonCtx.fillStyle = '#22c55e';
-      realMonCtx.font = 'bold 16px sans-serif';
-      realMonCtx.fillText('HR bpm', 450, 32);
-      realMonCtx.font = 'bold 48px monospace';
-      realMonCtx.fillText(`${hr}`, 450, 82);
-
-      realMonCtx.fillStyle = '#38bdf8';
-      realMonCtx.font = 'bold 16px sans-serif';
-      realMonCtx.fillText('SpO2 %', 450, 138);
-      realMonCtx.font = 'bold 42px monospace';
-      realMonCtx.fillText(`${spo2}`, 450, 184);
-
-      realMonCtx.fillStyle = '#eab308';
-      realMonCtx.font = 'bold 16px sans-serif';
-      realMonCtx.fillText('CO2', 450, 238);
-      realMonCtx.font = 'bold 38px monospace';
-      realMonCtx.fillText(`${co2}`, 450, 280);
-
-      realMonCtx.fillStyle = '#f87171';
-      realMonCtx.font = 'bold 15px sans-serif';
-      realMonCtx.fillText('NIBP', 450, 326);
-      realMonCtx.font = 'bold 26px monospace';
-      realMonCtx.fillText(`${sys}/${dia}`, 450, 358);
-
-      realMonTex.needsUpdate = true;
-    }
-
-    let roomBounds = { minX: -5, maxX: 5, minY: 0.05, maxY: 4.5, minZ: -5, maxZ: 5 };
-
-    function loadScene(root) {
-      scene.add(root);
-
-      const box = new THREE.Box3().setFromObject(root);
-      roomBounds = {
-        minX: box.min.x + 0.2, maxX: box.max.x - 0.2,
-        minY: box.min.y + 0.08, maxY: box.max.y - 0.2,
-        minZ: box.min.z + 0.2, maxZ: box.max.z - 0.2
-      };
-    }
-
-    const mtlLoader = new MTLLoader();
-    mtlLoader.load('./untitled.mtl', (mats) => {
-      mats.preload();
-      const objLoader = new OBJLoader();
-      objLoader.setMaterials(mats);
-      objLoader.load('./untitled.obj', loadScene);
-    }, undefined, () => {
-      new OBJLoader().load('./untitled.obj', loadScene);
+      box.position.set(cx, h / 2, cz);
+      box.castShadow = true;
+      box.receiveShadow = true;
+      scene.add(box);
     });
 
-    // حركة اللاعب (الكيبورد + MPU-6050 فقط)
-    const keys = {};
-    window.addEventListener('keydown', (e) => { keys[e.code] = true; });
-    window.addEventListener('keyup', (e) => { keys[e.code] = false; });
+    // خط مرجعي لارتفاع السدية + الارتفاع المطلوب
+    const heightRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.28, 0.36, 32),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide })
+    );
+    heightRing.rotation.x = -Math.PI / 2;
+    scene.add(heightRing);
 
-    let pitch = 0, roll = 0;
+    // الكائن المتحرك (يمثل اليد / الأداة في المشهد)
+    const actorGroup = new THREE.Group();
+    const bodyMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.26, 24, 24),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 })
+    );
+    bodyMesh.castShadow = true;
+    actorGroup.add(bodyMesh);
 
-    function movePlayer() {
-      const speed = 0.06;
-      const dir = new THREE.Vector3();
-      camera.getWorldDirection(dir);
-      dir.y = 0;
-      if (dir.lengthSq() > 0) dir.normalize();
-      const right = new THREE.Vector3().crossVectors(dir, camera.up).normalize();
-      const step = new THREE.Vector3();
+    // مؤشر اتجاه أمامي واضح
+    const noseMesh = new THREE.Mesh(
+      new THREE.ConeGeometry(0.11, 0.28, 16),
+      new THREE.MeshStandardMaterial({ color: 0xef4444 })
+    );
+    noseMesh.rotation.x = Math.PI / 2;
+    noseMesh.position.set(0, 0, -0.32);
+    actorGroup.add(noseMesh);
 
-      if (keys['KeyW'] || keys['ArrowUp']) step.add(dir);
-      if (keys['KeyS'] || keys['ArrowDown']) step.sub(dir);
-      if (keys['KeyD'] || keys['ArrowRight']) step.add(right);
-      if (keys['KeyA'] || keys['ArrowLeft']) step.sub(right);
+    // نقطة بداية آمنة داخل الغرفة وبعيدة عن السرير والأجهزة
+    const currentPos = new THREE.Vector3(0, TARGET_Y, 2.6);
+    const smoothedVel = new THREE.Vector3(0, 0, 0);
+    actorGroup.position.copy(currentPos);
+    scene.add(actorGroup);
 
-      if (Math.abs(pitch) > 2) step.addScaledVector(dir, -pitch * 0.0022);
-      if (Math.abs(roll) > 2) step.addScaledVector(right, roll * 0.0022);
+    // ==========================================
+    // 3. قراءة بيانات MPU-6050 ومعايرة اليد
+    // ==========================================
+    let rawAx = 0, rawAy = 0, rawAz = 0;
+    let calAx = 0, calAy = 0, calAz = 0;
+    const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, w: false, s: false, a: false, d: false };
 
-      if (step.lengthSq() > 0) {
-        const factor = step.length() > speed ? speed / step.length() : 1;
-        const nx = THREE.MathUtils.clamp(camera.position.x + step.x * factor, roomBounds.minX, roomBounds.maxX);
-        const nz = THREE.MathUtils.clamp(camera.position.z + step.z * factor, roomBounds.minZ, roomBounds.maxZ);
-        controls.target.x += nx - camera.position.x;
-        controls.target.z += nz - camera.position.z;
-        camera.position.x = nx;
-        camera.position.z = nz;
+    function applyDeadzone(val) {
+      if (Math.abs(val) < CONFIG.tiltDeadzone) return 0;
+      const sign = Math.sign(val);
+      return sign * ((Math.abs(val) - CONFIG.tiltDeadzone) / (1 - CONFIG.tiltDeadzone));
+    }
+
+    // دالة عامة لاستقبال قراءات MPU-6050 من أي مصدر (Serial / BLE / WebSocket / iframe)
+    window.setMPUData = function (ax, ay, az) {
+      rawAx = Number(ax) || 0;
+      rawAy = Number(ay) || 0;
+      rawAz = Number(az) || 0;
+    };
+
+    document.getElementById('btn-cal').addEventListener('click', () => {
+      calAx = rawAx;
+      calAy = rawAy;
+      calAz = rawAz;
+      setStatus('تمت معايرة وضع اليد الحالي كـ (0, 0)');
+    });
+
+    document.getElementById('btn-demo').addEventListener('click', () => {
+      setStatus('وضع الاختبار بالأسهم / WASD مفعّل');
+    });
+
+    function setStatus(msg) {
+      document.getElementById('status').textContent = 'الحالة: ' + msg;
+    }
+
+    // تحليل أسطر مثل: "X,Y,Z" أو "ax:0.1,ay:-0.2,az:9.8" أو JSON
+    function parseSensorLine(line) {
+      const clean = line.trim();
+      if (!clean) return;
+
+      if (clean.startsWith('{')) {
+        try {
+          const obj = JSON.parse(clean);
+          const x = obj.x ?? obj.ax ?? obj.roll ?? 0;
+          const y = obj.y ?? obj.ay ?? obj.pitch ?? 0;
+          const z = obj.z ?? obj.az ?? 0;
+          window.setMPUData(x, y, z);
+          return;
+        } catch (_) {}
+      }
+
+      const nums = clean.match(/-?\d+(\.\d+)?/g);
+      if (nums && nums.length >= 2) {
+        window.setMPUData(
+          parseFloat(nums[0]),
+          parseFloat(nums[1]),
+          nums[2] !== undefined ? parseFloat(nums[2]) : 0
+        );
       }
     }
 
-    function parseLine(line) {
-      const s = line.trim();
-      if (!s) return null;
-      const out = {};
-      for (const p of s.split(',')) {
-        const [k, v] = p.split(':');
-        const num = parseFloat(v);
-        if (!Number.isNaN(num)) {
-          if (k.trim() === 'P') out.pitch = num;
-          if (k.trim() === 'R') out.roll = num;
-        }
-      }
-      return (typeof out.pitch === 'number' || typeof out.roll === 'number') ? out : null;
-    }
-
-    const clock = new THREE.Clock();
-    function animate() {
-      requestAnimationFrame(animate);
-      updateMonitorScreen(clock.elapsedTime);
-      movePlayer();
-      controls.update();
-      renderer.render(scene, camera);
-    }
-    animate();
-
-    document.getElementById('connectBtn').addEventListener('click', async () => {
+    // اتصال Web Serial (USB)
+    document.getElementById('btn-serial').addEventListener('click', async () => {
       if (!('serial' in navigator)) {
-        statusEl.textContent = 'الحالة: استخدم Chrome أو Edge';
+        setStatus('المتصفح لا يدعم Web Serial — استخدم Chrome أو Edge');
         return;
       }
       try {
         const port = await navigator.serial.requestPort();
         await port.open({ baudRate: 115200 });
-        statusEl.textContent = 'الحالة: متصل بـ ESP32';
+        setStatus('متصل عبر USB (Serial)');
 
-        const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
-        let buf = '';
+        const textDecoder = new TextDecoderStream();
+        port.readable.pipeTo(textDecoder.writable);
+        const reader = textDecoder.readable.getReader();
+
+        let buffer = '';
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
-          buf += value;
-          const lines = buf.split('\n');
-          buf = lines.pop();
-
-          for (const line of lines) {
-            const d = parseLine(line);
-            if (!d) continue;
-            if (typeof d.pitch === 'number') pitch = d.pitch;
-            if (typeof d.roll === 'number') roll = d.roll;
-          }
+          buffer += value;
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop();
+          for (const l of lines) parseSensorLine(l);
         }
-      } catch (_) {
-        statusEl.textContent = 'الحالة: تعذر الاتصال أو تم الإلغاء';
+      } catch (err) {
+        setStatus('تعذر فتح منفذ USB: ' + err.message);
       }
     });
+
+    // اتصال Web Bluetooth (اختياري)
+    document.getElementById('btn-ble').addEventListener('click', async () => {
+      if (!('bluetooth' in navigator)) {
+        setStatus('المتصفح لا يدعم Web Bluetooth');
+        return;
+      }
+      try {
+        const device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e']
+        });
+        setStatus('تم اختيار جهاز البلوتوث: ' + (device.name || 'ESP32'));
+      } catch (err) {
+        setStatus('إلغاء أو فشل البلوتوث: ' + err.message);
+      }
+    });
+
+    // دعم اختياري لـ WebSocket إذا أرسلت البيانات عبر الواي فاي من سيرفر محلي
+    try {
+      const ws = new WebSocket('ws://localhost:81');
+      ws.onopen = () => setStatus('متصل عبر WebSocket (Wi-Fi)');
+      ws.onmessage = (ev) => parseSensorLine(String(ev.data));
+    } catch (_) {}
+
+    // لوحة المفاتيح كبديل اختبار
+    window.addEventListener('keydown', (e) => {
+      if (e.key in keys) keys[e.key] = true;
+      const lk = e.key.toLowerCase();
+      if (lk in keys) keys[lk] = true;
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.key in keys) keys[e.key] = false;
+      const lk = e.key.toLowerCase();
+      if (lk in keys) keys[lk] = false;
+    });
+
+    // ==========================================
+    // 4. قيود الحركة: داخل الغرفة، بدون اختراق، وارتفاع مضبوط
+    // ==========================================
+    function clampToRoomAndObstacles(pos) {
+      // 1) البقاء داخل حدود الغرفة فقط (بدون لمس أو اختراق الجدران)
+      const maxX = CONFIG.roomHalfW - CONFIG.actorRadius;
+      const maxZ = CONFIG.roomHalfD - CONFIG.actorRadius;
+      pos.x = Math.max(-maxX, Math.min(maxX, pos.x));
+      pos.z = Math.max(-maxZ, Math.min(maxZ, pos.z));
+
+      // 2) منع الصعود فوق السرير أو الأجهزة أو السقف
+      // يدفع الجسم للخارج أفقياً عند الاقتراب من حدود السرير/الأجهزة كي لا يصعد فوقها ولا يمتزج بها
+      for (const zone of NO_CLIMB_ZONES) {
+        const minX = zone.minX - CONFIG.actorRadius;
+        const maxZX = zone.maxX + CONFIG.actorRadius;
+        const minZ = zone.minZ - CONFIG.actorRadius;
+        const maxZZ = zone.maxZ + CONFIG.actorRadius;
+
+        if (pos.x > minX && pos.x < maxZX && pos.z > minZ && pos.z < maxZZ) {
+          const penLeft = Math.abs(pos.x - minX);
+          const penRight = Math.abs(maxZX - pos.x);
+          const penTop = Math.abs(pos.z - minZ);
+          const penBottom = Math.abs(maxZZ - pos.z);
+          const minPen = Math.min(penLeft, penRight, penTop, penBottom);
+
+          if (minPen === penLeft) pos.x = minX;
+          else if (minPen === penRight) pos.x = maxZX;
+          else if (minPen === penTop) pos.z = minZ;
+          else pos.z = maxZZ;
+        }
+      }
+
+      // 3) الارتفاع ثابت ومضبوط أعلى بقليل من السدية، وأقل من السقف دوماً
+      const safeCeiling = CONFIG.ceilingY - 0.35;
+      pos.y = Math.min(TARGET_Y, safeCeiling);
+      return pos;
+    }
+
+    // ==========================================
+    // 5. حلقة التحديث والرسم
+    // ==========================================
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      // حساب مدخلات اليد:
+      // تقديم اليد للأمام => حركة للأمام (-Z في إحداثيات Three.js)
+      // إرجاع اليد للخلف => حركة للخلف (+Z)
+      // تحريك اليد لليمين => حركة لليمين (+X)
+      // تحريك اليد لليسار => حركة لليسار (-X)
+      let relX = (rawAx - calAx) * CONFIG.tiltSensitivity;
+      let relForward = (rawAy - calAy) * CONFIG.tiltSensitivity;
+
+      if (keys.ArrowRight || keys.d) relX = 1;
+      if (keys.ArrowLeft  || keys.a) relX = -1;
+      if (keys.ArrowUp    || keys.w) relForward = 1;
+      if (keys.ArrowDown  || keys.s) relForward = -1;
+
+      const moveX = applyDeadzone(relX);
+      const moveForward = applyDeadzone(relForward);
+
+      const targetVel = new THREE.Vector3(
+        moveX * CONFIG.moveSpeed,
+        0,
+        -moveForward * CONFIG.moveSpeed
+      );
+
+      smoothedVel.lerp(targetVel, CONFIG.smoothing);
+
+      currentPos.x += smoothedVel.x * dt;
+      currentPos.z += smoothedVel.z * dt;
+      clampToRoomAndObstacles(currentPos);
+
+      actorGroup.position.copy(currentPos);
+
+      // تدوير خفيف نحو اتجاه الحركة عند التحرك
+      if (smoothedVel.lengthSq() > 0.002) {
+        const angle = Math.atan2(-smoothedVel.x, -smoothedVel.z);
+        actorGroup.rotation.y = angle;
+      }
+
+      // تحديث حلقة ارتفاع السدية أسفل الجسم لسهولة المراقبة البصرية
+      heightRing.position.set(currentPos.x, CONFIG.bedTopY + 0.01, currentPos.z);
+
+      document.getElementById('telemetry').textContent =
+        `ax: ${rawAx.toFixed(2)} | ay: ${rawAy.toFixed(2)} | az: ${rawAz.toFixed(2)}\n` +
+        `pos: (${currentPos.x.toFixed(2)}, ${currentPos.y.toFixed(2)}, ${currentPos.z.toFixed(2)})`;
+
+      renderer.render(scene, camera);
+    }
 
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
+
+    animate();
   </script>
 </body>
 </html>
