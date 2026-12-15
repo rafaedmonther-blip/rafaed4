@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي غرفة العمليات - تحكم اليد (MPU-6050)</title>
+  <title>محاكي غرفة العمليات - حركة اللاعب والكاميرا (MPU-6050)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -33,7 +33,7 @@
     .hud h1 {
       font-size: 15px;
       margin-bottom: 6px;
-      color: #67e8f9;
+      color: #6ee7b7;
     }
     .status {
       margin: 6px 0 10px;
@@ -51,7 +51,7 @@
       margin-bottom: 8px;
     }
     button {
-      background: #0284c7;
+      background: #059669;
       color: #fff;
       border: none;
       border-radius: 8px;
@@ -59,7 +59,7 @@
       font-size: 12px;
       cursor: pointer;
     }
-    button:hover { background: #0369a1; }
+    button:hover { background: #047857; }
     button.secondary { background: #334155; }
     button.secondary:hover { background: #475569; }
     .telemetry {
@@ -67,7 +67,7 @@
       direction: ltr;
       text-align: left;
       font-size: 12px;
-      color: #a5f3fc;
+      color: #a7f3d0;
       white-space: pre-line;
     }
     .note {
@@ -81,12 +81,12 @@
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <h1>تحكم اليد (MPU-6050 - USB)</h1>
+    <h1>حركة اللاعب والرؤية (MPU-6050)</h1>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
 
     <div class="btns">
       <button id="btn-serial">ربط USB (Serial)</button>
-      <button id="btn-cal" class="secondary">معايرة الكف (0)</button>
+      <button id="btn-cal" class="secondary">معايرة الصفر</button>
       <button id="btn-flip" class="secondary">عكس اتجاه</button>
     </div>
 
@@ -94,7 +94,7 @@
 pos: (0.00, 0.00, 0.00)</div>
 
     <div class="note">
-      • أبقِ Serial Monitor مغلقاً بعد فتح المنفذ هنا.
+      • القفاز يبقى في مكانه، وحركة الحساس تحرّك جسم اللاعب والكاميرا معاً.
       <br>• أسهم الكيبورد / WASD تعمل كبديل اختبار سريع.
     </div>
   </div>
@@ -118,9 +118,6 @@ pos: (0.00, 0.00, 0.00)</div>
     const telemetryEl = document.getElementById('telemetry');
     const setStatus = (msg) => { statusEl.textContent = 'الحالة: ' + msg; };
 
-    // ==========================================
-    // 1. إعدادات اليد والسرعة والقيود
-    // ==========================================
     const HAND_CONFIG = {
       mtlFile: './untitled.mtl',
       objFile: './untitled.obj',
@@ -132,28 +129,25 @@ pos: (0.00, 0.00, 0.00)</div>
       floorY: 0,
       ceilingY: 3.2,
       bedTopY: 0.85,
-      aboveBedOffset: 0.22, // أعلى بقليل من السدية
+      aboveBedOffset: 0.22,
 
       actorRadius: 0.30,
-      moveSpeed: 1.20,      // حركة بطيئة ومضبوطة
-      smoothing: 0.10,      // تنعيم حركة اليد
-      deadzone: 0.12,       // منع الاهتزاز البسيط
-      sensitivity: 1.40,    // حساسية حركة اليد
+      moveSpeed: 1.15,
+      smoothing: 0.10,
+      deadzone: 0.12,
+      sensitivity: 1.40,
       invertX: 1,
       invertZ: 1
     };
 
     const obstacleBoxes = [];
 
-    // ==========================================
-    // 2. المشهد، الكاميرا، الإضاءة، ورسم اليد
-    // ==========================================
     const container = document.getElementById('canvas-wrap');
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x101722);
 
     const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 200);
-    camera.position.set(0, 4.2, 6.5);
+    camera.position.set(0, 2.2, 3.2);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -163,10 +157,9 @@ pos: (0.00, 0.00, 0.00)</div>
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.target.set(0, 1.0, 0);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.88));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.15);
     dirLight.position.set(5, 10, 7);
     dirLight.castShadow = true;
     scene.add(dirLight);
@@ -175,60 +168,73 @@ pos: (0.00, 0.00, 0.00)</div>
     fillLight.position.set(-5, 5, -5);
     scene.add(fillLight);
 
-    // بناء مجسم يد (كف + معصم + 4 أصابع + إبهام) يشير للأمام نحو -Z
-    function createHandModel() {
-      const handGroup = new THREE.Group();
-      const skinMat = new THREE.MeshStandardMaterial({
-        color: 0xf1c27d,
-        roughness: 0.55,
+    // قفاز طبي ثابت في المشهد (لا يتحرك مع الحساس)
+    function createGlovedHandModel() {
+      const handRoot = new THREE.Group();
+      const gloveMat = new THREE.MeshStandardMaterial({
+        color: 0x22c55e,
+        roughness: 0.42,
+        metalness: 0.04
+      });
+      const cuffMat = new THREE.MeshStandardMaterial({
+        color: 0x16a34a,
+        roughness: 0.5,
         metalness: 0.05
       });
 
-      // راحة الكف
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.07, 0.26), skinMat);
+      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.065, 0.24), gloveMat);
       palm.castShadow = true;
-      handGroup.add(palm);
+      handRoot.add(palm);
 
-      // المعصم / الساعد القصير خلف الكف (+Z)
-      const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.16, 16), skinMat);
-      wrist.rotation.x = Math.PI / 2;
-      wrist.position.set(0, -0.01, 0.20);
-      wrist.castShadow = true;
-      handGroup.add(wrist);
+      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.072, 0.14, 18), cuffMat);
+      cuff.rotation.x = Math.PI / 2;
+      cuff.position.set(0, -0.005, 0.18);
+      cuff.castShadow = true;
+      handRoot.add(cuff);
 
-      // الأصابع الأربعة للأمام (-Z)
-      const fingerLengths = [0.15, 0.17, 0.16, 0.13];
-      const fingerXOffsets = [-0.105, -0.035, 0.035, 0.105];
+      const fingerSpecs = [
+        { len: 0.135, x: -0.090, r: 0.022 },
+        { len: 0.155, x: -0.030, r: 0.023 },
+        { len: 0.145, x:  0.030, r: 0.022 },
+        { len: 0.120, x:  0.090, r: 0.020 }
+      ];
 
-      for (let i = 0; i < 4; i++) {
-        const len = fingerLengths[i];
-        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, len, 6, 12), skinMat);
+      for (const f of fingerSpecs) {
+        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(f.r, f.len, 6, 12), gloveMat);
         finger.rotation.x = Math.PI / 2;
-        finger.position.set(fingerXOffsets[i], 0.005, -(0.13 + len * 0.5));
+        finger.position.set(f.x, 0.004, -(0.12 + f.len * 0.5));
         finger.castShadow = true;
-        handGroup.add(finger);
+        handRoot.add(finger);
       }
 
-      // الإبهام على الجانب الأيمن (+X) مائلاً للأمام
-      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.028, 0.11, 6, 12), skinMat);
-      thumb.rotation.z = -Math.PI / 3;
+      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.10, 6, 12), gloveMat);
+      thumb.rotation.z = -Math.PI / 3.2;
       thumb.rotation.y = 0.35;
-      thumb.position.set(0.17, 0.0, -0.02);
+      thumb.position.set(0.145, 0.002, -0.02);
       thumb.castShadow = true;
-      handGroup.add(thumb);
+      handRoot.add(thumb);
 
-      return handGroup;
+      return handRoot;
     }
 
-    const handActor = createHandModel();
-    scene.add(handActor);
+    const staticGlove = createGlovedHandModel();
+    staticGlove.position.set(0, 1.07, 0);
+    scene.add(staticGlove);
 
-    const actorPos = new THREE.Vector3(0, 1.1, 1.5);
-    const actorVel = new THREE.Vector3(0, 0, 0);
+    // جسم اللاعب/الرؤية الذي يتحرك مع الحساس (وتتحرك الكاميرا معه)
+    const playerRig = new THREE.Group();
+    const playerBody = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.20, 0.45, 8, 16),
+      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.5 })
+    );
+    playerBody.castShadow = true;
+    playerRig.add(playerBody);
+    scene.add(playerRig);
 
-    // ==========================================
-    // 3. تحميل untitled.mtl و untitled.obj وحساب الحدود
-    // ==========================================
+    const playerPos = new THREE.Vector3(0, 1.1, 1.5);
+    const playerVel = new THREE.Vector3(0, 0, 0);
+    const prevPlayerPos = new THREE.Vector3().copy(playerPos);
+
     function analyzeLoadedModel(rootObj) {
       rootObj.traverse((child) => {
         if (child.isMesh) {
@@ -299,18 +305,23 @@ pos: (0.00, 0.00, 0.00)</div>
 
         HAND_CONFIG.bedTopY = detectedBedTop;
 
-        const maxDim = Math.max(size.x, size.z, 2);
-        camera.position.set(0, Math.min(HAND_CONFIG.ceilingY * 0.85, maxDim * 0.65), maxDim * 0.85);
-        controls.target.set(0, HAND_CONFIG.bedTopY, 0);
-        controls.update();
+        // وضع القفاز الثابت فوق السدية بارتفاع مضبوط
+        const gloveY = Math.min(HAND_CONFIG.bedTopY + HAND_CONFIG.aboveBedOffset, HAND_CONFIG.ceilingY - 0.3);
+        staticGlove.position.set(0, gloveY, 0);
 
-        actorPos.set(
+        // وضع اللاعب والكاميرا معاً في موقع آمن
+        playerPos.set(
           0,
-          Math.min(HAND_CONFIG.bedTopY + HAND_CONFIG.aboveBedOffset, HAND_CONFIG.ceilingY - 0.3),
-          Math.min(HAND_CONFIG.roomMaxZ - 0.6, 1.5)
+          gloveY,
+          Math.min(HAND_CONFIG.roomMaxZ - 0.8, 1.5)
         );
-        actorPos.copy(applyConstraints(actorPos));
-        handActor.position.copy(actorPos);
+        playerPos.copy(applyConstraints(playerPos));
+        playerRig.position.copy(playerPos);
+
+        camera.position.set(playerPos.x, playerPos.y + 0.9, playerPos.z + 1.4);
+        controls.target.copy(playerPos);
+        controls.update();
+        prevPlayerPos.copy(playerPos);
       }
     }
 
@@ -359,9 +370,6 @@ pos: (0.00, 0.00, 0.00)</div>
 
     loadSceneFiles();
 
-    // ==========================================
-    // 4. استقبال بيانات الكف عبر USB (Web Serial)
-    // ==========================================
     let rawX = 0, rawY = 0, rawZ = 0;
     let calX = 0, calY = 0, calZ = 0;
     const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, w: false, s: false, a: false, d: false };
@@ -382,7 +390,7 @@ pos: (0.00, 0.00, 0.00)</div>
       calX = rawX;
       calY = rawY;
       calZ = rawZ;
-      setStatus('تمت معايرة وضع الكف الحالي كـ نقطة صفر');
+      setStatus('تمت معايرة وضع الحساس الحالي كـ نقطة صفر');
     };
 
     window.parseHandLine = function (line) {
@@ -402,7 +410,7 @@ pos: (0.00, 0.00, 0.00)</div>
     document.getElementById('btn-flip').addEventListener('click', () => {
       HAND_CONFIG.invertX *= -1;
       HAND_CONFIG.invertZ *= -1;
-      setStatus('تم تبديل اتجاه حركة اليد');
+      setStatus('تم تبديل اتجاه الحركة');
     });
 
     document.getElementById('btn-serial').addEventListener('click', async () => {
@@ -442,9 +450,6 @@ pos: (0.00, 0.00, 0.00)</div>
       if (lk in keys) keys[lk] = false;
     });
 
-    // ==========================================
-    // 5. القيود: داخل الغرفة، بدون اختراق، وارتفاع السدية
-    // ==========================================
     function applyConstraints(pos) {
       const r = HAND_CONFIG.actorRadius;
       pos.x = Math.max(HAND_CONFIG.roomMinX + r, Math.min(HAND_CONFIG.roomMaxX - r, pos.x));
@@ -476,10 +481,8 @@ pos: (0.00, 0.00, 0.00)</div>
       return pos;
     }
 
-    // ==========================================
-    // 6. حلقة التحديث والرسم
-    // ==========================================
     const clock = new THREE.Clock();
+    const deltaMove = new THREE.Vector3();
 
     function animate() {
       requestAnimationFrame(animate);
@@ -502,20 +505,27 @@ pos: (0.00, 0.00, 0.00)</div>
         -moveForward * HAND_CONFIG.moveSpeed
       );
 
-      actorVel.lerp(desiredVel, HAND_CONFIG.smoothing);
-      actorPos.x += actorVel.x * dt;
-      actorPos.z += actorVel.z * dt;
-      applyConstraints(actorPos);
+      prevPlayerPos.copy(playerPos);
 
-      handActor.position.copy(actorPos);
-      if (actorVel.lengthSq() > 0.002) {
-        handActor.rotation.y = Math.atan2(-actorVel.x, -actorVel.z);
+      playerVel.lerp(desiredVel, HAND_CONFIG.smoothing);
+      playerPos.x += playerVel.x * dt;
+      playerPos.z += playerVel.z * dt;
+      applyConstraints(playerPos);
+
+      playerRig.position.copy(playerPos);
+      if (playerVel.lengthSq() > 0.002) {
+        playerRig.rotation.y = Math.atan2(-playerVel.x, -playerVel.z);
       }
 
+      // تحريك الكاميرا ونقطة الرؤية بنفس إزاحة اللاعب
+      deltaMove.subVectors(playerPos, prevPlayerPos);
+      camera.position.add(deltaMove);
+      controls.target.add(deltaMove);
       controls.update();
+
       telemetryEl.textContent =
         `ax: ${rawX.toFixed(2)} | ay: ${rawY.toFixed(2)} | az: ${rawZ.toFixed(2)}\n` +
-        `pos: (${actorPos.x.toFixed(2)}, ${actorPos.y.toFixed(2)}, ${actorPos.z.toFixed(2)})`;
+        `pos: (${playerPos.x.toFixed(2)}, ${playerPos.y.toFixed(2)}, ${playerPos.z.toFixed(2)})`;
 
       renderer.render(scene, camera);
     }
