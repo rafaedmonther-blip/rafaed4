@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي غرفة العمليات - حركة حرة للكاميرا (MPU-6050)</title>
+  <title>عالمي - تحكم MPU-6050</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -21,19 +21,13 @@
       top: 14px;
       right: 14px;
       z-index: 10;
-      background: rgba(15, 23, 34, 0.88);
+      background: rgba(15, 23, 34, 0.85);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
       padding: 12px 14px;
-      width: 330px;
-      backdrop-filter: blur(8px);
+      width: 300px;
       font-size: 13px;
       line-height: 1.6;
-    }
-    .hud h1 {
-      font-size: 15px;
-      margin-bottom: 6px;
-      color: #67e8f9;
     }
     .status {
       margin: 6px 0 10px;
@@ -46,7 +40,6 @@
     }
     .btns {
       display: flex;
-      flex-wrap: wrap;
       gap: 6px;
       margin-bottom: 8px;
     }
@@ -70,33 +63,19 @@
       color: #a5f3fc;
       white-space: pre-line;
     }
-    .note {
-      margin-top: 8px;
-      font-size: 11px;
-      color: #94a3b8;
-    }
   </style>
 </head>
 <body>
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <h1>تحكم الكاميرا الحر (MPU-6050)</h1>
+    <div><strong>تحكم MPU-6050</strong></div>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
-
     <div class="btns">
-      <button id="btn-serial">ربط USB (Serial)</button>
-      <button id="btn-cal" class="secondary">معايرة الصفر</button>
-      <button id="btn-flip" class="secondary">عكس اتجاه</button>
+      <button id="btn-serial">ربط USB</button>
+      <button id="btn-cal" class="secondary">معايرة (0)</button>
     </div>
-
-    <div class="telemetry" id="telemetry">ax: 0.00 | ay: 0.00 | az: 0.00
-cam: (0.00, 0.00, 0.00)</div>
-
-    <div class="note">
-      • حركة الحساس تحرّك الكاميرا بحرية داخل الغرفة (بدون كف أخضر).
-      <br>• أسهم الكيبورد / WASD تعمل كبديل اختبار سريع.
-    </div>
+    <div id="telemetry" class="telemetry">ax: 0.00 | ay: 0.00 | az: 0.00</div>
   </div>
 
   <script type="importmap">
@@ -118,223 +97,106 @@ cam: (0.00, 0.00, 0.00)</div>
     const telemetryEl = document.getElementById('telemetry');
     const setStatus = (msg) => { statusEl.textContent = 'الحالة: ' + msg; };
 
-    const CAM_CONFIG = {
-      mtlFile: './untitled.mtl',
-      objFile: './untitled.obj',
-
-      roomMinX: -4.5,
-      roomMaxX: 4.5,
-      roomMinZ: -4.5,
-      roomMaxZ: 4.5,
-      floorY: 0,
-      ceilingY: 3.2,
-      bedTopY: 0.85,
-      aboveBedOffset: 0.25, // ارتفاع أعلى بقليل من السدية
-
-      wallMargin: 0.25,     // مسافة أمان بسيطة عن الجدران لعدم اختراقها
-      moveSpeed: 1.65,      // حركة بطيئة ومريحة ومستجيبة
-      smoothing: 0.14,      // سلاسة الحركة
-      deadzone: 0.08,       // عتبة خفيفة حتى يستجيب الحساس بسهولة
-      sensitivity: 1.60,    // حساسية الحركة
-      invertX: 1,
-      invertZ: 1
-    };
-
     const container = document.getElementById('canvas-wrap');
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x101722);
 
     const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 200);
-    camera.position.set(0, 1.15, 2.0);
+    camera.position.set(0, 2.2, 4.5);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.shadowMap.enabled = true;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.target.set(0, 0.95, 0);
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.9));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.15);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
     dirLight.position.set(5, 10, 7);
-    dirLight.castShadow = true;
     scene.add(dirLight);
 
-    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
-    fillLight.position.set(-5, 5, -5);
-    scene.add(fillLight);
-
-    const camPos = new THREE.Vector3(0, 1.1, 2.0);
-    const camVel = new THREE.Vector3(0, 0, 0);
-
-    function analyzeLoadedModel(rootObj) {
-      rootObj.traverse((child) => {
-        if (child.isMesh) {
-          child.castShadow = true;
-          child.receiveShadow = true;
-          if (!child.material) {
-            child.material = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });
+    // تحميل عالمك untitled.mtl + untitled.obj
+    const mtlLoader = new MTLLoader();
+    mtlLoader.load(
+      './untitled.mtl',
+      (materials) => {
+        materials.preload();
+        const objLoader = new OBJLoader();
+        objLoader.setMaterials(materials);
+        objLoader.load(
+          './untitled.obj',
+          (obj) => {
+            scene.add(obj);
+            const box = new THREE.Box3().setFromObject(obj);
+            if (!box.isEmpty()) {
+              const center = new THREE.Vector3();
+              const size = new THREE.Vector3();
+              box.getCenter(center);
+              box.getSize(size);
+              controls.target.copy(center);
+              const dist = Math.max(size.x, size.y, size.z) * 0.9 || 4;
+              camera.position.set(center.x, center.y + size.y * 0.2, center.z + dist);
+              controls.update();
+            }
+            setStatus('تم تحميل العالم بنجاح');
+          },
+          undefined,
+          (err) => {
+            console.error(err);
+            setStatus('خطأ في تحميل untitled.obj');
           }
-        }
-      });
-
-      const fullBox = new THREE.Box3().setFromObject(rootObj);
-      if (!fullBox.isEmpty()) {
-        const size = new THREE.Vector3();
-        const center = new THREE.Vector3();
-        fullBox.getSize(size);
-        fullBox.getCenter(center);
-
-        rootObj.position.x -= center.x;
-        rootObj.position.z -= center.z;
-        rootObj.position.y -= fullBox.min.y;
-        rootObj.updateMatrixWorld(true);
-
-        const adjustedBox = new THREE.Box3().setFromObject(rootObj);
-
-        CAM_CONFIG.roomMinX = adjustedBox.min.x;
-        CAM_CONFIG.roomMaxX = adjustedBox.max.x;
-        CAM_CONFIG.roomMinZ = adjustedBox.min.z;
-        CAM_CONFIG.roomMaxZ = adjustedBox.max.z;
-        CAM_CONFIG.floorY = adjustedBox.min.y;
-        CAM_CONFIG.ceilingY = adjustedBox.max.y;
-
-        // تقدير ارتفاع السدية من قطع الموديل إن وُجدت
-        let detectedBedTop = CAM_CONFIG.floorY + 0.85;
-        let foundBed = false;
-        rootObj.traverse((child) => {
-          if (!child.isMesh) return;
-          const b = new THREE.Box3().setFromObject(child);
-          const bSize = new THREE.Vector3();
-          b.getSize(bSize);
-          const isWholeRoom = bSize.x > size.x * 0.88 && bSize.z > size.z * 0.88 && bSize.y > size.y * 0.75;
-          const isFloorOrCeiling = bSize.x > size.x * 0.8 && bSize.z > size.z * 0.8 && bSize.y < 0.25;
-          const distFromCenter = Math.hypot((b.min.x + b.max.x) * 0.5, (b.min.z + b.max.z) * 0.5);
-
-          if (!isWholeRoom && !isFloorOrCeiling && !foundBed && b.max.y >= 0.55 && b.max.y <= 1.45 && distFromCenter < Math.max(size.x, size.z) * 0.45) {
-            detectedBedTop = b.max.y;
-            foundBed = true;
+        );
+      },
+      undefined,
+      () => {
+        const objLoader = new OBJLoader();
+        objLoader.load(
+          './untitled.obj',
+          (obj) => {
+            scene.add(obj);
+            setStatus('تم تحميل untitled.obj');
+          },
+          undefined,
+          (err) => {
+            console.error(err);
+            setStatus('تعذر تحميل untitled.obj');
           }
-        });
-        CAM_CONFIG.bedTopY = detectedBedTop;
-
-        const targetHeight = Math.min(
-          CAM_CONFIG.bedTopY + CAM_CONFIG.aboveBedOffset,
-          CAM_CONFIG.ceilingY - 0.30
         );
-
-        camPos.set(
-          0,
-          targetHeight,
-          Math.min(CAM_CONFIG.roomMaxZ - CAM_CONFIG.wallMargin - 0.4, 2.0)
-        );
-        applyCameraConstraints(camPos);
-        camera.position.copy(camPos);
-        controls.target.set(0, CAM_CONFIG.bedTopY, 0);
-        controls.update();
       }
-    }
+    );
 
-    function loadSceneFiles() {
-      const mtlLoader = new MTLLoader();
-      mtlLoader.load(
-        CAM_CONFIG.mtlFile,
-        (materials) => {
-          materials.preload();
-          const objLoader = new OBJLoader();
-          objLoader.setMaterials(materials);
-          objLoader.load(
-            CAM_CONFIG.objFile,
-            (obj) => {
-              scene.add(obj);
-              analyzeLoadedModel(obj);
-              setStatus('تم تحميل untitled.mtl و untitled.obj بنجاح');
-            },
-            undefined,
-            (err) => {
-              console.error(err);
-              setStatus('خطأ في تحميل untitled.obj — تأكد من وجود الملف بنفس المجلد');
-            }
-          );
-        },
-        undefined,
-        () => {
-          const objLoader = new OBJLoader();
-          objLoader.load(
-            CAM_CONFIG.objFile,
-            (obj) => {
-              scene.add(obj);
-              analyzeLoadedModel(obj);
-              setStatus('تم تحميل untitled.obj (بدون MTL)');
-            },
-            undefined,
-            (objErr) => {
-              console.error(objErr);
-              setStatus('تعذر تحميل untitled.obj — راجع Console أو مسار الملف');
-            }
-          );
-        }
-      );
-    }
-
-    loadSceneFiles();
-
-    let rawX = 0, rawY = 0, rawZ = 0;
+    // قراءة الحساس عبر USB (Web Serial)
+    let ax = 0, ay = 0, az = 0;
     let calX = 0, calY = 0, calZ = 0;
-    const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, w: false, s: false, a: false, d: false };
+    const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false };
 
-    function applyDeadzone(val) {
-      if (Math.abs(val) < CAM_CONFIG.deadzone) return 0;
-      const sign = Math.sign(val);
-      return sign * ((Math.abs(val) - CAM_CONFIG.deadzone) / (1 - CAM_CONFIG.deadzone));
+    function handleLine(line) {
+      const nums = String(line || '').trim().match(/-?\d+(\.\d+)?/g);
+      if (nums && nums.length >= 2) {
+        ax = parseFloat(nums[0]);
+        ay = parseFloat(nums[1]);
+        az = nums[2] !== undefined ? parseFloat(nums[2]) : 0;
+      }
     }
 
-    window.updateHandSensor = function (x, y, z = 0) {
-      rawX = Number(x) || 0;
-      rawY = Number(y) || 0;
-      rawZ = Number(z) || 0;
-    };
-
-    window.calibrateHand = function () {
-      calX = rawX;
-      calY = rawY;
-      calZ = rawZ;
-      setStatus('تمت معايرة وضع الحساس الحالي كـ نقطة صفر');
-    };
-
-    window.parseHandLine = function (line) {
-      const clean = String(line || '').trim();
-      if (!clean) return;
-      const nums = clean.match(/-?\d+(\.\d+)?/g);
-      if (nums && nums.length >= 2) {
-        window.updateHandSensor(
-          parseFloat(nums[0]),
-          parseFloat(nums[1]),
-          nums[2] !== undefined ? parseFloat(nums[2]) : 0
-        );
-      }
-    };
-
-    document.getElementById('btn-cal').addEventListener('click', () => window.calibrateHand());
-    document.getElementById('btn-flip').addEventListener('click', () => {
-      CAM_CONFIG.invertX *= -1;
-      CAM_CONFIG.invertZ *= -1;
-      setStatus('تم تبديل اتجاه حركة الكاميرا');
+    document.getElementById('btn-cal').addEventListener('click', () => {
+      calX = ax;
+      calY = ay;
+      calZ = az;
+      setStatus('تمت المعايرة');
     });
 
     document.getElementById('btn-serial').addEventListener('click', async () => {
       if (!('serial' in navigator)) {
-        setStatus('المتصفح لا يدعم Web Serial — استخدم Chrome أو Edge');
+        setStatus('المتصفح لا يدعم Web Serial');
         return;
       }
       try {
         const port = await navigator.serial.requestPort();
         await port.open({ baudRate: 115200 });
-        setStatus('متصل عبر USB (Serial)');
+        setStatus('متصل بالحساس عبر USB');
         const decoder = new TextDecoderStream();
         port.readable.pipeTo(decoder.writable);
         const reader = decoder.readable.getReader();
@@ -343,83 +205,40 @@ cam: (0.00, 0.00, 0.00)</div>
           const { value, done } = await reader.read();
           if (done) break;
           buf += value;
-          const parts = buf.split(/\r?\n/);
-          buf = parts.pop();
-          for (const p of parts) window.parseHandLine(p);
+          const lines = buf.split(/\r?\n/);
+          buf = lines.pop();
+          for (const l of lines) handleLine(l);
         }
       } catch (e) {
-        setStatus('فشل اتصال USB: ' + e.message);
+        setStatus('فشل الربط: ' + e.message);
       }
     });
 
-    window.addEventListener('keydown', (e) => {
-      if (e.key in keys) keys[e.key] = true;
-      const lk = e.key.toLowerCase();
-      if (lk in keys) keys[lk] = true;
-    });
-    window.addEventListener('keyup', (e) => {
-      if (e.key in keys) keys[e.key] = false;
-      const lk = e.key.toLowerCase();
-      if (lk in keys) keys[lk] = false;
-    });
-
-    // البقاء داخل الغرفة فقط (بدون اختراق الجدران)، بدون صعود للسقف، وبارتفاع أعلى بقليل من السدية
-    function applyCameraConstraints(pos) {
-      const m = CAM_CONFIG.wallMargin;
-      pos.x = Math.max(CAM_CONFIG.roomMinX + m, Math.min(CAM_CONFIG.roomMaxX - m, pos.x));
-      pos.z = Math.max(CAM_CONFIG.roomMinZ + m, Math.min(CAM_CONFIG.roomMaxZ - m, pos.z));
-
-      const desiredY = CAM_CONFIG.bedTopY + CAM_CONFIG.aboveBedOffset;
-      const maxSafeY = CAM_CONFIG.ceilingY - 0.30;
-      pos.y = Math.max(CAM_CONFIG.floorY + 0.1, Math.min(desiredY, maxSafeY));
-      return pos;
-    }
+    window.addEventListener('keydown', (e) => { if (e.key in keys) keys[e.key] = true; });
+    window.addEventListener('keyup', (e) => { if (e.key in keys) keys[e.key] = false; });
 
     const clock = new THREE.Clock();
+    const speed = 2.0;
 
     function animate() {
       requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
 
-      let rightVal = (rawX - calX) * CAM_CONFIG.sensitivity * CAM_CONFIG.invertX;
-      let forwardVal = (rawY - calY) * CAM_CONFIG.sensitivity * CAM_CONFIG.invertZ;
+      let dx = (ax - calX) * speed * dt;
+      let dz = -(ay - calY) * speed * dt;
 
-      if (keys.ArrowRight || keys.d) rightVal = 1;
-      if (keys.ArrowLeft  || keys.a) rightVal = -1;
-      if (keys.ArrowUp    || keys.w) forwardVal = 1;
-      if (keys.ArrowDown  || keys.s) forwardVal = -1;
+      if (keys.ArrowRight) dx += speed * dt;
+      if (keys.ArrowLeft)  dx -= speed * dt;
+      if (keys.ArrowUp)    dz -= speed * dt;
+      if (keys.ArrowDown)  dz += speed * dt;
 
-      const moveRight = applyDeadzone(rightVal);
-      const moveForward = applyDeadzone(forwardVal);
+      camera.position.x += dx;
+      camera.position.z += dz;
+      controls.target.x += dx;
+      controls.target.z += dz;
 
-      const desiredVel = new THREE.Vector3(
-        moveRight * CAM_CONFIG.moveSpeed,
-        0,
-        -moveForward * CAM_CONFIG.moveSpeed
-      );
-
-      camVel.lerp(desiredVel, CAM_CONFIG.smoothing);
-
-      const stepX = camVel.x * dt;
-      const stepZ = camVel.z * dt;
-
-      camPos.copy(camera.position);
-      camPos.x += stepX;
-      camPos.z += stepZ;
-      applyCameraConstraints(camPos);
-
-      const actualStepX = camPos.x - camera.position.x;
-      const actualStepZ = camPos.z - camera.position.z;
-
-      camera.position.copy(camPos);
-      controls.target.x += actualStepX;
-      controls.target.z += actualStepZ;
       controls.update();
-
-      telemetryEl.textContent =
-        `ax: ${rawX.toFixed(2)} | ay: ${rawY.toFixed(2)} | az: ${rawZ.toFixed(2)}\n` +
-        `cam: (${camera.position.x.toFixed(2)}, ${camera.position.y.toFixed(2)}, ${camera.position.z.toFixed(2)})`;
-
+      telemetryEl.textContent = `ax: ${ax.toFixed(2)} | ay: ${ay.toFixed(2)} | az: ${az.toFixed(2)}`;
       renderer.render(scene, camera);
     }
 
