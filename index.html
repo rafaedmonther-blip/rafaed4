@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>عالمي - تحكم MPU-6050</title>
+  <title>محاكي غرفة العمليات - حركة حرة (MPU-6050)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -21,11 +21,11 @@
       top: 14px;
       right: 14px;
       z-index: 10;
-      background: rgba(15, 23, 34, 0.85);
+      background: rgba(15, 23, 34, 0.88);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
       padding: 12px 14px;
-      width: 300px;
+      width: 310px;
       font-size: 13px;
       line-height: 1.6;
     }
@@ -40,6 +40,7 @@
     }
     .btns {
       display: flex;
+      flex-wrap: wrap;
       gap: 6px;
       margin-bottom: 8px;
     }
@@ -63,19 +64,26 @@
       color: #a5f3fc;
       white-space: pre-line;
     }
+    .note {
+      margin-top: 6px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
   </style>
 </head>
 <body>
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <div><strong>تحكم MPU-6050</strong></div>
+    <div><strong>تحكم MPU-6050 (حركة حرة)</strong></div>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
     <div class="btns">
       <button id="btn-serial">ربط USB</button>
       <button id="btn-cal" class="secondary">معايرة (0)</button>
+      <button id="btn-reset" class="secondary">إعادة ضبط</button>
     </div>
-    <div id="telemetry" class="telemetry">ax: 0.00 | ay: 0.00 | az: 0.00</div>
+    <div id="telemetry" class="telemetry">x: 0.00 | y: 0.00 | z: 0.00</div>
+    <div class="note">أسهم الكيبورد / WASD تعمل أيضاً للتجربة السريعة.</div>
   </div>
 
   <script type="importmap">
@@ -101,21 +109,54 @@
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x101722);
 
-    const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 200);
-    camera.position.set(0, 2.2, 4.5);
+    const camera = new THREE.PerspectiveCamera(
+      55,
+      Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
+      0.05,
+      200
+    );
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    let renderer;
+    try {
+      renderer = new THREE.WebGLRenderer({
+        antialias: false,
+        powerPreference: 'default'
+      });
+    } catch (err) {
+      setStatus('تعذر إنشاء WebGL — أعد فتح المتصفح أو راجع إعدادات الرسوميات');
+      throw err;
+    }
+
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     container.appendChild(renderer.domElement);
 
+    renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      setStatus('فُقد سياق WebGL مؤقتاً — أعد فتح التبويب إذا لم يرجع');
+    });
+
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.9));
-    const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.95));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
     dirLight.position.set(5, 10, 7);
     scene.add(dirLight);
+
+    let homeCamPos = new THREE.Vector3(0, 2.2, 4.5);
+    let homeTarget = new THREE.Vector3(0, 1.0, 0);
+    camera.position.copy(homeCamPos);
+    controls.target.copy(homeTarget);
+    controls.update();
+
+    function resetView() {
+      camera.position.copy(homeCamPos);
+      controls.target.copy(homeTarget);
+      controls.update();
+    }
 
     // تحميل عالمك untitled.mtl + untitled.obj
     const mtlLoader = new MTLLoader();
@@ -135,10 +176,10 @@
               const size = new THREE.Vector3();
               box.getCenter(center);
               box.getSize(size);
-              controls.target.copy(center);
-              const dist = Math.max(size.x, size.y, size.z) * 0.9 || 4;
-              camera.position.set(center.x, center.y + size.y * 0.2, center.z + dist);
-              controls.update();
+              const dist = Math.max(size.x, size.y, size.z) * 0.85 || 4;
+              homeTarget.copy(center);
+              homeCamPos.set(center.x, center.y + size.y * 0.15, center.z + dist);
+              resetView();
             }
             setStatus('تم تحميل العالم بنجاح');
           },
@@ -167,25 +208,38 @@
       }
     );
 
-    // قراءة الحساس عبر USB (Web Serial)
-    let ax = 0, ay = 0, az = 0;
+    // استقبال قراءات الحساس عبر USB (Web Serial)
+    let sx = 0, sy = 0, sz = 0;
     let calX = 0, calY = 0, calZ = 0;
-    const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false };
+    const keys = {
+      ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false,
+      w: false, s: false, a: false, d: false
+    };
+
+    function sanitizeNum(v) {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(-10, Math.min(10, n)) : 0;
+    }
 
     function handleLine(line) {
       const nums = String(line || '').trim().match(/-?\d+(\.\d+)?/g);
       if (nums && nums.length >= 2) {
-        ax = parseFloat(nums[0]);
-        ay = parseFloat(nums[1]);
-        az = nums[2] !== undefined ? parseFloat(nums[2]) : 0;
+        sx = sanitizeNum(parseFloat(nums[0]));
+        sy = sanitizeNum(parseFloat(nums[1]));
+        sz = nums[2] !== undefined ? sanitizeNum(parseFloat(nums[2])) : 0;
       }
     }
 
     document.getElementById('btn-cal').addEventListener('click', () => {
-      calX = ax;
-      calY = ay;
-      calZ = az;
+      calX = sx;
+      calY = sy;
+      calZ = sz;
       setStatus('تمت المعايرة');
+    });
+
+    document.getElementById('btn-reset').addEventListener('click', () => {
+      resetView();
+      setStatus('تمت إعادة ضبط الكاميرا');
     });
 
     document.getElementById('btn-serial').addEventListener('click', async () => {
@@ -214,23 +268,35 @@
       }
     });
 
-    window.addEventListener('keydown', (e) => { if (e.key in keys) keys[e.key] = true; });
-    window.addEventListener('keyup', (e) => { if (e.key in keys) keys[e.key] = false; });
+    window.addEventListener('keydown', (e) => {
+      if (e.key in keys) keys[e.key] = true;
+      const lk = e.key.toLowerCase();
+      if (lk in keys) keys[lk] = true;
+    });
+
+    window.addEventListener('keyup', (e) => {
+      if (e.key in keys) keys[e.key] = false;
+      const lk = e.key.toLowerCase();
+      if (lk in keys) keys[lk] = false;
+    });
 
     const clock = new THREE.Clock();
-    const speed = 2.0;
+    const moveSpeed = 2.2;
 
     function animate() {
       requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
 
-      let dx = (ax - calX) * speed * dt;
-      let dz = -(ay - calY) * speed * dt;
+      let vx = (sx - calX) * moveSpeed;
+      let vz = -(sy - calY) * moveSpeed;
 
-      if (keys.ArrowRight) dx += speed * dt;
-      if (keys.ArrowLeft)  dx -= speed * dt;
-      if (keys.ArrowUp)    dz -= speed * dt;
-      if (keys.ArrowDown)  dz += speed * dt;
+      if (keys.ArrowRight || keys.d) vx = moveSpeed;
+      if (keys.ArrowLeft  || keys.a) vx = -moveSpeed;
+      if (keys.ArrowUp    || keys.w) vz = -moveSpeed;
+      if (keys.ArrowDown  || keys.s) vz = moveSpeed;
+
+      const dx = sanitizeNum(vx * dt);
+      const dz = sanitizeNum(vz * dt);
 
       camera.position.x += dx;
       camera.position.z += dz;
@@ -238,12 +304,12 @@
       controls.target.z += dz;
 
       controls.update();
-      telemetryEl.textContent = `ax: ${ax.toFixed(2)} | ay: ${ay.toFixed(2)} | az: ${az.toFixed(2)}`;
+      telemetryEl.textContent = `x: ${sx.toFixed(2)} | y: ${sy.toFixed(2)} | z: ${sz.toFixed(2)}`;
       renderer.render(scene, camera);
     }
 
     window.addEventListener('resize', () => {
-      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.aspect = Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight);
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
     });
