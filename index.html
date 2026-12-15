@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>غرفة العمليات - رؤية يمين ويسار عند رأس المريض (MPU-6050)</title>
+  <title>غرفة العمليات - موقع التخدير عند رأس المريض (MPU-6050)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -21,11 +21,11 @@
       top: 14px;
       right: 14px;
       z-index: 10;
-      background: rgba(15, 23, 34, 0.88);
+      background: rgba(15, 23, 34, 0.9);
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
       padding: 12px 14px;
-      width: 320px;
+      width: 330px;
       font-size: 13px;
       line-height: 1.6;
     }
@@ -49,7 +49,7 @@
       color: #fff;
       border: none;
       border-radius: 8px;
-      padding: 7px 10px;
+      padding: 6px 9px;
       font-size: 12px;
       cursor: pointer;
     }
@@ -75,16 +75,27 @@
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <div><strong>رؤية يمين / يسار (ثابت عند رأس المريض)</strong></div>
+    <div><strong>موقع التخدير عند رأس المريض (يمين / يسار فقط)</strong></div>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
+
     <div class="btns">
       <button id="btn-serial">ربط USB</button>
       <button id="btn-cal" class="secondary">معايرة (0)</button>
       <button id="btn-flip" class="secondary">عكس الرؤية</button>
-      <button id="btn-reset" class="secondary">توسيط النظر</button>
+      <button id="btn-center" class="secondary">توسيط النظر</button>
     </div>
+
+    <div class="btns">
+      <button id="btn-nx" class="secondary" title="تحريك نقطة الوقوف يساراً">موضع -X</button>
+      <button id="btn-px" class="secondary" title="تحريك نقطة الوقوف يميناً">موضع +X</button>
+      <button id="btn-nz" class="secondary" title="تحريك نقطة الوقوف للأمام">موضع -Z</button>
+      <button id="btn-pz" class="secondary" title="تحريك نقطة الوقوف للخلف">موضع +Z</button>
+    </div>
+
     <div id="telemetry" class="telemetry">x: 0.00 | y: 0.00 | z: 0.00</div>
-    <div class="note">الوقوف ثابت عند رأس المريض قرب عربة التخدير؛ الحركة تلف الرؤية يمين ويسار فقط. الأسهم / WASD تعمل أيضاً.</div>
+    <div class="note">
+      الوقوف ثابت عند منطقة رأس المريض قرب التخدير؛ حركة الحساس أو الأسهم تلف الرؤية يمين ويسار فقط.
+    </div>
   </div>
 
   <script type="importmap">
@@ -105,20 +116,22 @@
     const telemetryEl = document.getElementById('telemetry');
     const setStatus = (msg) => { statusEl.textContent = 'الحالة: ' + msg; };
 
-    const STAND_CONFIG = {
+    const ANESTHESIA_CONFIG = {
       roomMinX: -4.0,
       roomMaxX: 4.0,
       roomMinZ: -4.0,
       roomMaxZ: 4.0,
       floorY: 0,
       ceilingY: 3.0,
-      standHeightOffset: 1.55, // أعلى قليلاً من مستوى المشي السابق
-      standXRatio: 0.16,       // موقع ثابت قرب رأس المريض / عربة التخدير
-      standZRatio: 0.28,
-      lookDownOffset: -0.25,
-      turnSpeed: 1.45,         // سرعة التفاف الرؤية يمين ويسار
+      bedTopY: 0.85,
+      headOffsetAboveBed: 0.45, // ارتفاع مريح عند مستوى رأس المريض وعربة التخدير
+      headSpotX: 0,
+      headSpotZ: 0,
+      baseYaw: 0,
+      pitch: -0.14,
+      turnSpeed: 1.45,
       deadzone: 0.08,
-      invertYaw: 1             // يمين = يمين، يسار = يسار
+      invertYaw: 1
     };
 
     const container = document.getElementById('canvas-wrap');
@@ -158,44 +171,49 @@
     dirLight.position.set(5, 10, 7);
     scene.add(dirLight);
 
-    const standPos = new THREE.Vector3(0.5, 1.55, 1.0);
-    let yaw = 0;     // 0 ينظر نحو -Z (داخل الغرفة)
-    let pitch = -0.14; // ميل خفيف للأسفل نحو المريض وعربة التخدير
+    const standPos = new THREE.Vector3(0, 1.3, 0);
+    let yawOffset = 0;
 
-    function getStandY() {
-      const y = STAND_CONFIG.floorY + STAND_CONFIG.standHeightOffset;
-      return Math.max(STAND_CONFIG.floorY + 0.3, Math.min(y, STAND_CONFIG.ceilingY - 0.35));
+    function getAnesthesiaStandY() {
+      const desiredY = ANESTHESIA_CONFIG.bedTopY + ANESTHESIA_CONFIG.headOffsetAboveBed;
+      const minY = ANESTHESIA_CONFIG.floorY + 0.4;
+      const maxY = ANESTHESIA_CONFIG.ceilingY - 0.35;
+      return Math.max(minY, Math.min(desiredY, maxY));
     }
 
-    function applyStandPosition() {
-      const pad = 0.4;
-      const minX = STAND_CONFIG.roomMinX + pad;
-      const maxX = STAND_CONFIG.roomMaxX - pad;
-      const minZ = STAND_CONFIG.roomMinZ + pad;
-      const maxZ = STAND_CONFIG.roomMaxZ - pad;
+    function clampStandToRoom() {
+      const pad = 0.35;
+      const minX = ANESTHESIA_CONFIG.roomMinX + pad;
+      const maxX = ANESTHESIA_CONFIG.roomMaxX - pad;
+      const minZ = ANESTHESIA_CONFIG.roomMinZ + pad;
+      const maxZ = ANESTHESIA_CONFIG.roomMaxZ - pad;
 
-      standPos.x = Math.max(minX, Math.min(maxX, standPos.x));
-      standPos.z = Math.max(minZ, Math.min(maxZ, standPos.z));
-      standPos.y = getStandY();
+      standPos.x = Math.max(minX, Math.min(maxX, ANESTHESIA_CONFIG.headSpotX));
+      standPos.z = Math.max(minZ, Math.min(maxZ, ANESTHESIA_CONFIG.headSpotZ));
+      standPos.y = getAnesthesiaStandY();
       camera.position.copy(standPos);
     }
 
-    function updateCameraLook() {
+    function applyHeadLook() {
       camera.position.copy(standPos);
-      const dirX = Math.sin(yaw) * Math.cos(pitch);
+      const totalYaw = ANESTHESIA_CONFIG.baseYaw + yawOffset;
+      const pitch = ANESTHESIA_CONFIG.pitch;
+
+      const dirX = Math.sin(totalYaw) * Math.cos(pitch);
       const dirY = Math.sin(pitch);
-      const dirZ = -Math.cos(yaw) * Math.cos(pitch);
+      const dirZ = -Math.cos(totalYaw) * Math.cos(pitch);
+
       camera.lookAt(
         standPos.x + dirX,
-        standPos.y + dirY + STAND_CONFIG.lookDownOffset * 0.1,
+        standPos.y + dirY,
         standPos.z + dirZ
       );
     }
 
-    applyStandPosition();
-    updateCameraLook();
+    clampStandToRoom();
+    applyHeadLook();
 
-    function fitRoomAndStand(rootObj) {
+    function detectAnesthesiaHeadSpot(rootObj) {
       const box = new THREE.Box3().setFromObject(rootObj);
       if (box.isEmpty()) return;
 
@@ -210,22 +228,69 @@
       rootObj.updateMatrixWorld(true);
 
       const normBox = new THREE.Box3().setFromObject(rootObj);
-      STAND_CONFIG.roomMinX = normBox.min.x;
-      STAND_CONFIG.roomMaxX = normBox.max.x;
-      STAND_CONFIG.roomMinZ = normBox.min.z;
-      STAND_CONFIG.roomMaxZ = normBox.max.z;
-      STAND_CONFIG.floorY = normBox.min.y;
-      STAND_CONFIG.ceilingY = normBox.max.y;
+      ANESTHESIA_CONFIG.roomMinX = normBox.min.x;
+      ANESTHESIA_CONFIG.roomMaxX = normBox.max.x;
+      ANESTHESIA_CONFIG.roomMinZ = normBox.min.z;
+      ANESTHESIA_CONFIG.roomMaxZ = normBox.max.z;
+      ANESTHESIA_CONFIG.floorY = normBox.min.y;
+      ANESTHESIA_CONFIG.ceilingY = normBox.max.y;
 
-      standPos.set(
-        size.x * STAND_CONFIG.standXRatio,
-        getStandY(),
-        size.z * STAND_CONFIG.standZRatio
-      );
-      yaw = 0;
-      pitch = -0.14;
-      applyStandPosition();
-      updateCameraLook();
+      let bedBox = null;
+      let bestScore = Infinity;
+
+      rootObj.traverse((child) => {
+        if (!child.isMesh) return;
+        const b = new THREE.Box3().setFromObject(child);
+        const bSize = new THREE.Vector3();
+        b.getSize(bSize);
+
+        const isWholeRoom = bSize.x > size.x * 0.88 && bSize.z > size.z * 0.88 && bSize.y > size.y * 0.75;
+        const isFloorOrCeiling = bSize.x > size.x * 0.8 && bSize.z > size.z * 0.8 && bSize.y < 0.25;
+        const maxSpan = Math.max(bSize.x, bSize.z);
+        const minSpan = Math.min(bSize.x, bSize.z);
+
+        if (!isWholeRoom && !isFloorOrCeiling && maxSpan >= 0.9 && minSpan >= 0.35 && b.max.y >= 0.45 && b.max.y <= 1.55) {
+          const bCenter = new THREE.Vector3();
+          b.getCenter(bCenter);
+          const distCenter = Math.hypot(bCenter.x, bCenter.z);
+          if (distCenter < bestScore) {
+            bestScore = distCenter;
+            bedBox = { b, bSize, bCenter };
+          }
+        }
+      });
+
+      if (bedBox) {
+        ANESTHESIA_CONFIG.bedTopY = bedBox.b.max.y;
+        const alongX = bedBox.bSize.x >= bedBox.bSize.z;
+        if (alongX) {
+          // طرف رأس المريض على أحد طرفي السرير مع توجيه النظر نحو السرير والغرفة
+          const headSideSign = bedBox.bCenter.x <= 0 ? -1 : 1;
+          ANESTHESIA_CONFIG.headSpotX = bedBox.bCenter.x + headSideSign * (bedBox.bSize.x * 0.35);
+          ANESTHESIA_CONFIG.headSpotZ = bedBox.bCenter.z + (bedBox.bCenter.z <= 0 ? 0.55 : -0.55);
+          ANESTHESIA_CONFIG.baseYaw = Math.atan2(
+            bedBox.bCenter.x - ANESTHESIA_CONFIG.headSpotX,
+            -(bedBox.bCenter.z - ANESTHESIA_CONFIG.headSpotZ)
+          );
+        } else {
+          const headSideSign = bedBox.bCenter.z <= 0 ? -1 : 1;
+          ANESTHESIA_CONFIG.headSpotX = bedBox.bCenter.x + (bedBox.bCenter.x <= 0 ? 0.55 : -0.55);
+          ANESTHESIA_CONFIG.headSpotZ = bedBox.bCenter.z + headSideSign * (bedBox.bSize.z * 0.35);
+          ANESTHESIA_CONFIG.baseYaw = Math.atan2(
+            bedBox.bCenter.x - ANESTHESIA_CONFIG.headSpotX,
+            -(bedBox.bCenter.z - ANESTHESIA_CONFIG.headSpotZ)
+          );
+        }
+      } else {
+        ANESTHESIA_CONFIG.bedTopY = ANESTHESIA_CONFIG.floorY + 0.85;
+        ANESTHESIA_CONFIG.headSpotX = size.x * 0.15;
+        ANESTHESIA_CONFIG.headSpotZ = size.z * 0.2;
+        ANESTHESIA_CONFIG.baseYaw = 0;
+      }
+
+      yawOffset = 0;
+      clampStandToRoom();
+      applyHeadLook();
     }
 
     const mtlLoader = new MTLLoader();
@@ -239,8 +304,8 @@
           './untitled.obj',
           (obj) => {
             scene.add(obj);
-            fitRoomAndStand(obj);
-            setStatus('تم التحميل — واقف ثابت عند رأس المريض (يمين / يسار)');
+            detectAnesthesiaHeadSpot(obj);
+            setStatus('تم التحميل — واقف عند منطقة رأس المريض (يمين / يسار فقط)');
           },
           undefined,
           (err) => {
@@ -256,7 +321,7 @@
           './untitled.obj',
           (obj) => {
             scene.add(obj);
-            fitRoomAndStand(obj);
+            detectAnesthesiaHeadSpot(obj);
             setStatus('تم تحميل untitled.obj');
           },
           undefined,
@@ -270,9 +335,7 @@
 
     let sx = 0, sy = 0, sz = 0;
     let calX = 0, calY = 0, calZ = 0;
-    const keys = {
-      ArrowLeft: false, ArrowRight: false, a: false, d: false
-    };
+    const keys = { ArrowLeft: false, ArrowRight: false };
 
     function sanitizeNum(v) {
       const n = Number(v);
@@ -280,9 +343,9 @@
     }
 
     function applyDeadzone(v) {
-      if (Math.abs(v) < STAND_CONFIG.deadzone) return 0;
+      if (Math.abs(v) < ANESTHESIA_CONFIG.deadzone) return 0;
       const sign = Math.sign(v);
-      return sign * ((Math.abs(v) - STAND_CONFIG.deadzone) / (1 - STAND_CONFIG.deadzone));
+      return sign * ((Math.abs(v) - ANESTHESIA_CONFIG.deadzone) / (1 - ANESTHESIA_CONFIG.deadzone));
     }
 
     function handleLine(line) {
@@ -294,6 +357,19 @@
       }
     }
 
+    function nudgeStand(dx, dz) {
+      ANESTHESIA_CONFIG.headSpotX += dx;
+      ANESTHESIA_CONFIG.headSpotZ += dz;
+      clampStandToRoom();
+      applyHeadLook();
+      setStatus(`الموضع: (${standPos.x.toFixed(2)}, ${standPos.y.toFixed(2)}, ${standPos.z.toFixed(2)})`);
+    }
+
+    document.getElementById('btn-nx').addEventListener('click', () => nudgeStand(-0.25, 0));
+    document.getElementById('btn-px').addEventListener('click', () => nudgeStand(0.25, 0));
+    document.getElementById('btn-nz').addEventListener('click', () => nudgeStand(0, -0.25));
+    document.getElementById('btn-pz').addEventListener('click', () => nudgeStand(0, 0.25));
+
     document.getElementById('btn-cal').addEventListener('click', () => {
       calX = sx;
       calY = sy;
@@ -302,16 +378,15 @@
     });
 
     document.getElementById('btn-flip').addEventListener('click', () => {
-      STAND_CONFIG.invertYaw *= -1;
-      setStatus('تم عكس اتجاه يمين / يسار للرؤية');
+      ANESTHESIA_CONFIG.invertYaw *= -1;
+      setStatus('تم عكس اتجاه يمين / يسار');
     });
 
-    document.getElementById('btn-reset').addEventListener('click', () => {
-      yaw = 0;
-      pitch = -0.14;
-      applyStandPosition();
-      updateCameraLook();
-      setStatus('تم توسيط الرؤية في مكانه الثابت');
+    document.getElementById('btn-center').addEventListener('click', () => {
+      yawOffset = 0;
+      clampStandToRoom();
+      applyHeadLook();
+      setStatus('تم توسيط النظر عند رأس المريض');
     });
 
     document.getElementById('btn-serial').addEventListener('click', async () => {
@@ -342,14 +417,10 @@
 
     window.addEventListener('keydown', (e) => {
       if (e.key in keys) keys[e.key] = true;
-      const lk = e.key.toLowerCase();
-      if (lk in keys) keys[lk] = true;
     });
 
     window.addEventListener('keyup', (e) => {
       if (e.key in keys) keys[e.key] = false;
-      const lk = e.key.toLowerCase();
-      if (lk in keys) keys[lk] = false;
     });
 
     const clock = new THREE.Clock();
@@ -358,20 +429,19 @@
       requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
 
-      // يمين = دوران للجهة اليمنى (ناقص yaw في نظام Three.js)، يسار = دوران للجهة اليسرى (زائد yaw)
-      let turnInput = applyDeadzone(sx - calX) * STAND_CONFIG.invertYaw;
-      if (keys.ArrowRight || keys.d) turnInput = 1;
-      if (keys.ArrowLeft  || keys.a) turnInput = -1;
+      let turnInput = applyDeadzone(sx - calX) * ANESTHESIA_CONFIG.invertYaw;
+      if (keys.ArrowRight) turnInput = 1;
+      if (keys.ArrowLeft)  turnInput = -1;
 
-      yaw -= turnInput * STAND_CONFIG.turnSpeed * dt;
-      yaw = Math.max(-Math.PI * 0.75, Math.min(Math.PI * 0.75, yaw));
+      yawOffset -= turnInput * ANESTHESIA_CONFIG.turnSpeed * dt;
+      yawOffset = Math.max(-Math.PI * 0.75, Math.min(Math.PI * 0.75, yawOffset));
 
-      applyStandPosition();
-      updateCameraLook();
+      clampStandToRoom();
+      applyHeadLook();
 
       telemetryEl.textContent =
         `x: ${sx.toFixed(2)} | y: ${sy.toFixed(2)} | z: ${sz.toFixed(2)}\n` +
-        `yawDeg: ${(THREE.MathUtils.radToDeg(yaw)).toFixed(1)}° | y: ${standPos.y.toFixed(2)}`;
+        `stand: (${standPos.x.toFixed(2)}, ${standPos.y.toFixed(2)}, ${standPos.z.toFixed(2)}) | yaw: ${THREE.MathUtils.radToDeg(yawOffset).toFixed(1)}°`;
       renderer.render(scene, camera);
     }
 
