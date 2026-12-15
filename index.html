@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>غرفة العمليات - المشي على القاع (MPU-6050)</title>
+  <title>غرفة العمليات - رؤية يمين ويسار عند رأس المريض (MPU-6050)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -25,7 +25,7 @@
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
       padding: 12px 14px;
-      width: 315px;
+      width: 320px;
       font-size: 13px;
       line-height: 1.6;
     }
@@ -75,16 +75,16 @@
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <div><strong>المشي على القاع داخل الغرفة</strong></div>
+    <div><strong>رؤية يمين / يسار (ثابت عند رأس المريض)</strong></div>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
     <div class="btns">
       <button id="btn-serial">ربط USB</button>
       <button id="btn-cal" class="secondary">معايرة (0)</button>
-      <button id="btn-flip" class="secondary">عكس اتجاه</button>
-      <button id="btn-reset" class="secondary">إعادة ضبط</button>
+      <button id="btn-flip" class="secondary">عكس الرؤية</button>
+      <button id="btn-reset" class="secondary">توسيط النظر</button>
     </div>
     <div id="telemetry" class="telemetry">x: 0.00 | y: 0.00 | z: 0.00</div>
-    <div class="note">يمشي فقط على مستوى القاع وداخل حدود الغرفة. الأسهم / WASD تعمل أيضاً.</div>
+    <div class="note">الوقوف ثابت عند رأس المريض قرب عربة التخدير؛ الحركة تلف الرؤية يمين ويسار فقط. الأسهم / WASD تعمل أيضاً.</div>
   </div>
 
   <script type="importmap">
@@ -98,7 +98,6 @@
 
   <script type="module">
     import * as THREE from 'three';
-    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
     import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 
@@ -106,18 +105,20 @@
     const telemetryEl = document.getElementById('telemetry');
     const setStatus = (msg) => { statusEl.textContent = 'الحالة: ' + msg; };
 
-    const FLOOR_CONFIG = {
+    const STAND_CONFIG = {
       roomMinX: -4.0,
       roomMaxX: 4.0,
       roomMinZ: -4.0,
       roomMaxZ: 4.0,
       floorY: 0,
       ceilingY: 3.0,
-      eyeHeight: 1.25,  // ارتفاع المشي فوق القاع (ثابت بدون طيران)
-      wallMargin: 0.35, // مسافة أمان عن الجدران
-      moveSpeed: 2.0,
-      invertX: 1,
-      invertZ: 1
+      standHeightOffset: 1.55, // أعلى قليلاً من مستوى المشي السابق
+      standXRatio: 0.16,       // موقع ثابت قرب رأس المريض / عربة التخدير
+      standZRatio: 0.28,
+      lookDownOffset: -0.25,
+      turnSpeed: 1.45,         // سرعة التفاف الرؤية يمين ويسار
+      deadzone: 0.08,
+      invertYaw: 1             // يمين = يمين، يسار = يسار
     };
 
     const container = document.getElementById('canvas-wrap');
@@ -152,60 +153,49 @@
       setStatus('فُقد سياق WebGL مؤقتاً — أعد فتح التبويب إذا لم يرجع');
     });
 
-    const controls = new OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.enableZoom = false;
-    controls.enablePan = false;
-    controls.minPolarAngle = 0.25;
-    controls.maxPolarAngle = Math.PI * 0.49;
-
     scene.add(new THREE.AmbientLight(0xffffff, 0.95));
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
     dirLight.position.set(5, 10, 7);
     scene.add(dirLight);
 
-    function getFloorWalkY() {
-      const y = FLOOR_CONFIG.floorY + FLOOR_CONFIG.eyeHeight;
-      return Math.min(y, FLOOR_CONFIG.ceilingY - 0.35);
+    const standPos = new THREE.Vector3(0.5, 1.55, 1.0);
+    let yaw = 0;     // 0 ينظر نحو -Z (داخل الغرفة)
+    let pitch = -0.14; // ميل خفيف للأسفل نحو المريض وعربة التخدير
+
+    function getStandY() {
+      const y = STAND_CONFIG.floorY + STAND_CONFIG.standHeightOffset;
+      return Math.max(STAND_CONFIG.floorY + 0.3, Math.min(y, STAND_CONFIG.ceilingY - 0.35));
     }
 
-    function clampToFloorAndRoom(pos) {
-      const m = FLOOR_CONFIG.wallMargin;
-      const minX = FLOOR_CONFIG.roomMinX + m;
-      const maxX = FLOOR_CONFIG.roomMaxX - m;
-      const minZ = FLOOR_CONFIG.roomMinZ + m;
-      const maxZ = FLOOR_CONFIG.roomMaxZ - m;
+    function applyStandPosition() {
+      const pad = 0.4;
+      const minX = STAND_CONFIG.roomMinX + pad;
+      const maxX = STAND_CONFIG.roomMaxX - pad;
+      const minZ = STAND_CONFIG.roomMinZ + pad;
+      const maxZ = STAND_CONFIG.roomMaxZ - pad;
 
-      if (minX <= maxX) {
-        pos.x = Math.max(minX, Math.min(maxX, pos.x));
-      } else {
-        pos.x = (FLOOR_CONFIG.roomMinX + FLOOR_CONFIG.roomMaxX) * 0.5;
-      }
-
-      if (minZ <= maxZ) {
-        pos.z = Math.max(minZ, Math.min(maxZ, pos.z));
-      } else {
-        pos.z = (FLOOR_CONFIG.roomMinZ + FLOOR_CONFIG.roomMaxZ) * 0.5;
-      }
-
-      pos.y = getFloorWalkY();
-      return pos;
+      standPos.x = Math.max(minX, Math.min(maxX, standPos.x));
+      standPos.z = Math.max(minZ, Math.min(maxZ, standPos.z));
+      standPos.y = getStandY();
+      camera.position.copy(standPos);
     }
 
-    let startPos = new THREE.Vector3(0, getFloorWalkY(), 2.0);
-    let startTarget = new THREE.Vector3(0, getFloorWalkY() - 0.15, 0);
-
-    function resetWalkPosition() {
-      clampToFloorAndRoom(startPos);
-      camera.position.copy(startPos);
-      controls.target.set(startTarget.x, getFloorWalkY() - 0.15, startTarget.z);
-      controls.update();
+    function updateCameraLook() {
+      camera.position.copy(standPos);
+      const dirX = Math.sin(yaw) * Math.cos(pitch);
+      const dirY = Math.sin(pitch);
+      const dirZ = -Math.cos(yaw) * Math.cos(pitch);
+      camera.lookAt(
+        standPos.x + dirX,
+        standPos.y + dirY + STAND_CONFIG.lookDownOffset * 0.1,
+        standPos.z + dirZ
+      );
     }
 
-    resetWalkPosition();
+    applyStandPosition();
+    updateCameraLook();
 
-    function fitRoomBounds(rootObj) {
+    function fitRoomAndStand(rootObj) {
       const box = new THREE.Box3().setFromObject(rootObj);
       if (box.isEmpty()) return;
 
@@ -220,17 +210,22 @@
       rootObj.updateMatrixWorld(true);
 
       const normBox = new THREE.Box3().setFromObject(rootObj);
-      FLOOR_CONFIG.roomMinX = normBox.min.x;
-      FLOOR_CONFIG.roomMaxX = normBox.max.x;
-      FLOOR_CONFIG.roomMinZ = normBox.min.z;
-      FLOOR_CONFIG.roomMaxZ = normBox.max.z;
-      FLOOR_CONFIG.floorY = normBox.min.y;
-      FLOOR_CONFIG.ceilingY = normBox.max.y;
+      STAND_CONFIG.roomMinX = normBox.min.x;
+      STAND_CONFIG.roomMaxX = normBox.max.x;
+      STAND_CONFIG.roomMinZ = normBox.min.z;
+      STAND_CONFIG.roomMaxZ = normBox.max.z;
+      STAND_CONFIG.floorY = normBox.min.y;
+      STAND_CONFIG.ceilingY = normBox.max.y;
 
-      const zStart = Math.min(FLOOR_CONFIG.roomMaxZ - FLOOR_CONFIG.wallMargin - 0.5, size.z * 0.25);
-      startPos.set(0, getFloorWalkY(), zStart);
-      startTarget.set(0, getFloorWalkY() - 0.15, 0);
-      resetWalkPosition();
+      standPos.set(
+        size.x * STAND_CONFIG.standXRatio,
+        getStandY(),
+        size.z * STAND_CONFIG.standZRatio
+      );
+      yaw = 0;
+      pitch = -0.14;
+      applyStandPosition();
+      updateCameraLook();
     }
 
     const mtlLoader = new MTLLoader();
@@ -244,8 +239,8 @@
           './untitled.obj',
           (obj) => {
             scene.add(obj);
-            fitRoomBounds(obj);
-            setStatus('تم تحميل الغرفة — المشي على القاع جاهز');
+            fitRoomAndStand(obj);
+            setStatus('تم التحميل — واقف ثابت عند رأس المريض (يمين / يسار)');
           },
           undefined,
           (err) => {
@@ -261,7 +256,7 @@
           './untitled.obj',
           (obj) => {
             scene.add(obj);
-            fitRoomBounds(obj);
+            fitRoomAndStand(obj);
             setStatus('تم تحميل untitled.obj');
           },
           undefined,
@@ -276,13 +271,18 @@
     let sx = 0, sy = 0, sz = 0;
     let calX = 0, calY = 0, calZ = 0;
     const keys = {
-      ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false,
-      w: false, s: false, a: false, d: false
+      ArrowLeft: false, ArrowRight: false, a: false, d: false
     };
 
     function sanitizeNum(v) {
       const n = Number(v);
       return Number.isFinite(n) ? Math.max(-10, Math.min(10, n)) : 0;
+    }
+
+    function applyDeadzone(v) {
+      if (Math.abs(v) < STAND_CONFIG.deadzone) return 0;
+      const sign = Math.sign(v);
+      return sign * ((Math.abs(v) - STAND_CONFIG.deadzone) / (1 - STAND_CONFIG.deadzone));
     }
 
     function handleLine(line) {
@@ -298,18 +298,20 @@
       calX = sx;
       calY = sy;
       calZ = sz;
-      setStatus('تمت المعايرة');
+      setStatus('تمت معايرة نقطة الصفر');
     });
 
     document.getElementById('btn-flip').addEventListener('click', () => {
-      FLOOR_CONFIG.invertX *= -1;
-      FLOOR_CONFIG.invertZ *= -1;
-      setStatus('تم عكس اتجاه المشي');
+      STAND_CONFIG.invertYaw *= -1;
+      setStatus('تم عكس اتجاه يمين / يسار للرؤية');
     });
 
     document.getElementById('btn-reset').addEventListener('click', () => {
-      resetWalkPosition();
-      setStatus('تمت العودة إلى موقع البداية على القاع');
+      yaw = 0;
+      pitch = -0.14;
+      applyStandPosition();
+      updateCameraLook();
+      setStatus('تم توسيط الرؤية في مكانه الثابت');
     });
 
     document.getElementById('btn-serial').addEventListener('click', async () => {
@@ -351,40 +353,25 @@
     });
 
     const clock = new THREE.Clock();
-    const candidatePos = new THREE.Vector3();
 
     function animate() {
       requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
 
-      let inputX = (sx - calX) * FLOOR_CONFIG.invertX;
-      let inputY = (sy - calY) * FLOOR_CONFIG.invertZ;
+      // يمين = دوران للجهة اليمنى (ناقص yaw في نظام Three.js)، يسار = دوران للجهة اليسرى (زائد yaw)
+      let turnInput = applyDeadzone(sx - calX) * STAND_CONFIG.invertYaw;
+      if (keys.ArrowRight || keys.d) turnInput = 1;
+      if (keys.ArrowLeft  || keys.a) turnInput = -1;
 
-      if (keys.ArrowRight || keys.d) inputX = 1;
-      if (keys.ArrowLeft  || keys.a) inputX = -1;
-      if (keys.ArrowUp    || keys.w) inputY = 1;
-      if (keys.ArrowDown  || keys.s) inputY = -1;
+      yaw -= turnInput * STAND_CONFIG.turnSpeed * dt;
+      yaw = Math.max(-Math.PI * 0.75, Math.min(Math.PI * 0.75, yaw));
 
-      const dx = sanitizeNum(inputX * FLOOR_CONFIG.moveSpeed * dt);
-      const dz = sanitizeNum(-inputY * FLOOR_CONFIG.moveSpeed * dt);
+      applyStandPosition();
+      updateCameraLook();
 
-      candidatePos.copy(camera.position);
-      candidatePos.x += dx;
-      candidatePos.z += dz;
-      clampToFloorAndRoom(candidatePos);
-
-      const movedX = candidatePos.x - camera.position.x;
-      const movedZ = candidatePos.z - camera.position.z;
-
-      camera.position.copy(candidatePos);
-      controls.target.x += movedX;
-      controls.target.z += movedZ;
-      controls.target.y = getFloorWalkY() - 0.15;
-
-      controls.update();
       telemetryEl.textContent =
         `x: ${sx.toFixed(2)} | y: ${sy.toFixed(2)} | z: ${sz.toFixed(2)}\n` +
-        `floorPos: (${camera.position.x.toFixed(2)}, ${camera.position.y.toFixed(2)}, ${camera.position.z.toFixed(2)})`;
+        `yawDeg: ${(THREE.MathUtils.radToDeg(yaw)).toFixed(1)}° | y: ${standPos.y.toFixed(2)}`;
       renderer.render(scene, camera);
     }
 
