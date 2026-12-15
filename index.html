@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي غرفة العمليات - حركة حرة (MPU-6050)</title>
+  <title>محاكي غرفة العمليات - تحكم MPU-6050</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -25,7 +25,7 @@
       border: 1px solid rgba(255, 255, 255, 0.14);
       border-radius: 12px;
       padding: 12px 14px;
-      width: 310px;
+      width: 315px;
       font-size: 13px;
       line-height: 1.6;
     }
@@ -75,11 +75,12 @@
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <div><strong>تحكم MPU-6050 (حركة حرة)</strong></div>
+    <div><strong>غرفة العمليات - تحكم MPU-6050</strong></div>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
     <div class="btns">
       <button id="btn-serial">ربط USB</button>
       <button id="btn-cal" class="secondary">معايرة (0)</button>
+      <button id="btn-flip" class="secondary">عكس اتجاه</button>
       <button id="btn-reset" class="secondary">إعادة ضبط</button>
     </div>
     <div id="telemetry" class="telemetry">x: 0.00 | y: 0.00 | z: 0.00</div>
@@ -104,6 +105,21 @@
     const statusEl = document.getElementById('status');
     const telemetryEl = document.getElementById('telemetry');
     const setStatus = (msg) => { statusEl.textContent = 'الحالة: ' + msg; };
+
+    const VIEW_CONFIG = {
+      roomMinX: -4.0,
+      roomMaxX: 4.0,
+      roomMinZ: -4.0,
+      roomMaxZ: 4.0,
+      floorY: 0,
+      ceilingY: 3.0,
+      bedTopY: 0.85,
+      bedHeightOffset: 0.20, // مستوى مريح قريب من مستوى جرباية المريض
+      wallMargin: 0.35,      // مسافة أمان لعدم ملامسة أو اختراق الحيطان
+      moveSpeed: 2.0,
+      invertX: 1,            // يمين = موجب (+X)، يسار = سالب (-X)
+      invertZ: 1             // أمام = -Z، خلف = +Z
+    };
 
     const container = document.getElementById('canvas-wrap');
     const scene = new THREE.Scene();
@@ -140,22 +156,119 @@
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
+    controls.maxPolarAngle = Math.PI * 0.49;
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.95));
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
     dirLight.position.set(5, 10, 7);
     scene.add(dirLight);
 
-    let homeCamPos = new THREE.Vector3(0, 2.2, 4.5);
-    let homeTarget = new THREE.Vector3(0, 1.0, 0);
-    camera.position.copy(homeCamPos);
-    controls.target.copy(homeTarget);
-    controls.update();
+    function getFixedBedLevelY() {
+      const targetY = VIEW_CONFIG.bedTopY + VIEW_CONFIG.bedHeightOffset;
+      const maxAllowedY = VIEW_CONFIG.ceilingY - 0.35;
+      const minAllowedY = VIEW_CONFIG.floorY + 0.25;
+      return Math.max(minAllowedY, Math.min(targetY, maxAllowedY));
+    }
+
+    function clampPositionToRoom(pos) {
+      const m = VIEW_CONFIG.wallMargin;
+      const minX = VIEW_CONFIG.roomMinX + m;
+      const maxX = VIEW_CONFIG.roomMaxX - m;
+      const minZ = VIEW_CONFIG.roomMinZ + m;
+      const maxZ = VIEW_CONFIG.roomMaxZ - m;
+
+      if (minX <= maxX) {
+        pos.x = Math.max(minX, Math.min(maxX, pos.x));
+      } else {
+        pos.x = (VIEW_CONFIG.roomMinX + VIEW_CONFIG.roomMaxX) * 0.5;
+      }
+
+      if (minZ <= maxZ) {
+        pos.z = Math.max(minZ, Math.min(maxZ, pos.z));
+      } else {
+        pos.z = (VIEW_CONFIG.roomMinZ + VIEW_CONFIG.roomMaxZ) * 0.5;
+      }
+
+      pos.y = getFixedBedLevelY();
+      return pos;
+    }
+
+    let homeCamPos = new THREE.Vector3(0, getFixedBedLevelY(), 2.2);
+    let homeTarget = new THREE.Vector3(0, VIEW_CONFIG.bedTopY, 0);
 
     function resetView() {
+      clampPositionToRoom(homeCamPos);
       camera.position.copy(homeCamPos);
-      controls.target.copy(homeTarget);
+      controls.target.set(homeTarget.x, VIEW_CONFIG.bedTopY, homeTarget.z);
       controls.update();
+    }
+
+    resetView();
+
+    function analyzeSceneBounds(rootObj) {
+      const box = new THREE.Box3().setFromObject(rootObj);
+      if (box.isEmpty()) return;
+
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      box.getSize(size);
+      box.getCenter(center);
+
+      rootObj.position.x -= center.x;
+      rootObj.position.z -= center.z;
+      rootObj.position.y -= box.min.y;
+      rootObj.updateMatrixWorld(true);
+
+      const normBox = new THREE.Box3().setFromObject(rootObj);
+      VIEW_CONFIG.roomMinX = normBox.min.x;
+      VIEW_CONFIG.roomMaxX = normBox.max.x;
+      VIEW_CONFIG.roomMinZ = normBox.min.z;
+      VIEW_CONFIG.roomMaxZ = normBox.max.z;
+      VIEW_CONFIG.floorY = normBox.min.y;
+      VIEW_CONFIG.ceilingY = normBox.max.y;
+
+      let detectedBedTop = VIEW_CONFIG.floorY + 0.85;
+      let foundBed = false;
+
+      rootObj.traverse((child) => {
+        if (!child.isMesh) return;
+        const b = new THREE.Box3().setFromObject(child);
+        const bSize = new THREE.Vector3();
+        b.getSize(bSize);
+
+        const isWholeRoom =
+          bSize.x > size.x * 0.88 &&
+          bSize.z > size.z * 0.88 &&
+          bSize.y > size.y * 0.75;
+
+        const isFloorOrCeiling =
+          bSize.x > size.x * 0.8 &&
+          bSize.z > size.z * 0.8 &&
+          bSize.y < 0.25;
+
+        const distFromCenter = Math.hypot(
+          (b.min.x + b.max.x) * 0.5,
+          (b.min.z + b.max.z) * 0.5
+        );
+
+        if (
+          !isWholeRoom &&
+          !isFloorOrCeiling &&
+          !foundBed &&
+          b.max.y >= 0.55 &&
+          b.max.y <= 1.45 &&
+          distFromCenter < Math.max(size.x, size.z) * 0.45
+        ) {
+          detectedBedTop = b.max.y;
+          foundBed = true;
+        }
+      });
+
+      VIEW_CONFIG.bedTopY = detectedBedTop;
+      const startZ = Math.min(VIEW_CONFIG.roomMaxZ - VIEW_CONFIG.wallMargin - 0.5, size.z * 0.25);
+      homeCamPos.set(0, getFixedBedLevelY(), startZ);
+      homeTarget.set(0, VIEW_CONFIG.bedTopY, 0);
+      resetView();
     }
 
     // تحميل عالمك untitled.mtl + untitled.obj
@@ -170,18 +283,8 @@
           './untitled.obj',
           (obj) => {
             scene.add(obj);
-            const box = new THREE.Box3().setFromObject(obj);
-            if (!box.isEmpty()) {
-              const center = new THREE.Vector3();
-              const size = new THREE.Vector3();
-              box.getCenter(center);
-              box.getSize(size);
-              const dist = Math.max(size.x, size.y, size.z) * 0.85 || 4;
-              homeTarget.copy(center);
-              homeCamPos.set(center.x, center.y + size.y * 0.15, center.z + dist);
-              resetView();
-            }
-            setStatus('تم تحميل العالم بنجاح');
+            analyzeSceneBounds(obj);
+            setStatus('تم تحميل غرفة العمليات بنجاح');
           },
           undefined,
           (err) => {
@@ -197,6 +300,7 @@
           './untitled.obj',
           (obj) => {
             scene.add(obj);
+            analyzeSceneBounds(obj);
             setStatus('تم تحميل untitled.obj');
           },
           undefined,
@@ -237,9 +341,15 @@
       setStatus('تمت المعايرة');
     });
 
+    document.getElementById('btn-flip').addEventListener('click', () => {
+      VIEW_CONFIG.invertX *= -1;
+      VIEW_CONFIG.invertZ *= -1;
+      setStatus('تم عكس اتجاه الحركة');
+    });
+
     document.getElementById('btn-reset').addEventListener('click', () => {
       resetView();
-      setStatus('تمت إعادة ضبط الكاميرا');
+      setStatus('تمت إعادة الضبط لمستوى الجرباية داخل الغرفة');
     });
 
     document.getElementById('btn-serial').addEventListener('click', async () => {
@@ -281,30 +391,40 @@
     });
 
     const clock = new THREE.Clock();
-    const moveSpeed = 2.2;
+    const nextPos = new THREE.Vector3();
 
     function animate() {
       requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
 
-      let vx = (sx - calX) * moveSpeed;
-      let vz = -(sy - calY) * moveSpeed;
+      let inputX = (sx - calX) * VIEW_CONFIG.invertX;
+      let inputY = (sy - calY) * VIEW_CONFIG.invertZ;
 
-      if (keys.ArrowRight || keys.d) vx = moveSpeed;
-      if (keys.ArrowLeft  || keys.a) vx = -moveSpeed;
-      if (keys.ArrowUp    || keys.w) vz = -moveSpeed;
-      if (keys.ArrowDown  || keys.s) vz = moveSpeed;
+      if (keys.ArrowRight || keys.d) inputX = 1;
+      if (keys.ArrowLeft  || keys.a) inputX = -1;
+      if (keys.ArrowUp    || keys.w) inputY = 1;
+      if (keys.ArrowDown  || keys.s) inputY = -1;
 
-      const dx = sanitizeNum(vx * dt);
-      const dz = sanitizeNum(vz * dt);
+      const dx = sanitizeNum(inputX * VIEW_CONFIG.moveSpeed * dt);
+      const dz = sanitizeNum(-inputY * VIEW_CONFIG.moveSpeed * dt);
 
-      camera.position.x += dx;
-      camera.position.z += dz;
-      controls.target.x += dx;
-      controls.target.z += dz;
+      nextPos.copy(camera.position);
+      nextPos.x += dx;
+      nextPos.z += dz;
+      clampPositionToRoom(nextPos);
+
+      const actualDx = nextPos.x - camera.position.x;
+      const actualDz = nextPos.z - camera.position.z;
+
+      camera.position.copy(nextPos);
+      controls.target.x += actualDx;
+      controls.target.z += actualDz;
+      controls.target.y = VIEW_CONFIG.bedTopY;
 
       controls.update();
-      telemetryEl.textContent = `x: ${sx.toFixed(2)} | y: ${sy.toFixed(2)} | z: ${sz.toFixed(2)}`;
+      telemetryEl.textContent =
+        `x: ${sx.toFixed(2)} | y: ${sy.toFixed(2)} | z: ${sz.toFixed(2)}\n` +
+        `pos: (${camera.position.x.toFixed(2)}, ${camera.position.y.toFixed(2)}, ${camera.position.z.toFixed(2)})`;
       renderer.render(scene, camera);
     }
 
