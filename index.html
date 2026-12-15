@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي غرفة العمليات - حركة اللاعب والكاميرا (MPU-6050)</title>
+  <title>محاكي غرفة العمليات - تحكم الكاميرا (MPU-6050)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -81,7 +81,7 @@
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <h1>حركة اللاعب والرؤية (MPU-6050)</h1>
+    <h1>تحكم الكاميرا بالحساس (MPU-6050)</h1>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
 
     <div class="btns">
@@ -91,10 +91,10 @@
     </div>
 
     <div class="telemetry" id="telemetry">ax: 0.00 | ay: 0.00 | az: 0.00
-pos: (0.00, 0.00, 0.00)</div>
+cam: (0.00, 0.00, 0.00)</div>
 
     <div class="note">
-      • القفاز يبقى في مكانه، وحركة الحساس تحرّك جسم اللاعب والكاميرا معاً.
+      • حركة الحساس تحرّك الكاميرا فقط والكف مرسوم وثابت بمكانه.
       <br>• أسهم الكيبورد / WASD تعمل كبديل اختبار سريع.
     </div>
   </div>
@@ -118,7 +118,7 @@ pos: (0.00, 0.00, 0.00)</div>
     const telemetryEl = document.getElementById('telemetry');
     const setStatus = (msg) => { statusEl.textContent = 'الحالة: ' + msg; };
 
-    const HAND_CONFIG = {
+    const CAM_CONFIG = {
       mtlFile: './untitled.mtl',
       objFile: './untitled.obj',
 
@@ -129,13 +129,13 @@ pos: (0.00, 0.00, 0.00)</div>
       floorY: 0,
       ceilingY: 3.2,
       bedTopY: 0.85,
-      aboveBedOffset: 0.22,
+      aboveBedOffset: 0.25, // ارتفاع الكاميرا أعلى بقليل من السدية
 
-      actorRadius: 0.30,
-      moveSpeed: 1.15,
-      smoothing: 0.10,
-      deadzone: 0.12,
-      sensitivity: 1.40,
+      camRadius: 0.30,
+      moveSpeed: 1.15,      // حركة بطيئة ومضبوطة للكاميرا
+      smoothing: 0.10,      // تنعيم حركة الكاميرا
+      deadzone: 0.12,       // منع الاهتزاز البسيط
+      sensitivity: 1.40,    // حساسية الحساس
       invertX: 1,
       invertZ: 1
     };
@@ -147,7 +147,7 @@ pos: (0.00, 0.00, 0.00)</div>
     scene.background = new THREE.Color(0x101722);
 
     const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 200);
-    camera.position.set(0, 2.2, 3.2);
+    camera.position.set(0, 1.2, 2.2);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -157,6 +157,7 @@ pos: (0.00, 0.00, 0.00)</div>
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.target.set(0, 1.0, -0.5);
 
     scene.add(new THREE.AmbientLight(0xffffff, 0.88));
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.15);
@@ -168,7 +169,7 @@ pos: (0.00, 0.00, 0.00)</div>
     fillLight.position.set(-5, 5, -5);
     scene.add(fillLight);
 
-    // قفاز طبي ثابت في المشهد (لا يتحرك مع الحساس)
+    // الكف مرسوم وثابت في مكانه (لربطه باللمس والالتقاط لاحقاً)
     function createGlovedHandModel() {
       const handRoot = new THREE.Group();
       const gloveMat = new THREE.MeshStandardMaterial({
@@ -217,23 +218,12 @@ pos: (0.00, 0.00, 0.00)</div>
       return handRoot;
     }
 
-    const staticGlove = createGlovedHandModel();
-    staticGlove.position.set(0, 1.07, 0);
-    scene.add(staticGlove);
+    const drawnHand = createGlovedHandModel();
+    drawnHand.position.set(0, 1.07, 0);
+    scene.add(drawnHand);
 
-    // جسم اللاعب/الرؤية الذي يتحرك مع الحساس (وتتحرك الكاميرا معه)
-    const playerRig = new THREE.Group();
-    const playerBody = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.20, 0.45, 8, 16),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.5 })
-    );
-    playerBody.castShadow = true;
-    playerRig.add(playerBody);
-    scene.add(playerRig);
-
-    const playerPos = new THREE.Vector3(0, 1.1, 1.5);
-    const playerVel = new THREE.Vector3(0, 0, 0);
-    const prevPlayerPos = new THREE.Vector3().copy(playerPos);
+    const camPos = new THREE.Vector3(0, 1.1, 2.2);
+    const camVel = new THREE.Vector3(0, 0, 0);
 
     function analyzeLoadedModel(rootObj) {
       rootObj.traverse((child) => {
@@ -261,15 +251,15 @@ pos: (0.00, 0.00, 0.00)</div>
         const adjustedBox = new THREE.Box3().setFromObject(rootObj);
         const padWall = Math.min(0.4, Math.max(0.15, size.x * 0.04));
 
-        HAND_CONFIG.roomMinX = adjustedBox.min.x + padWall;
-        HAND_CONFIG.roomMaxX = adjustedBox.max.x - padWall;
-        HAND_CONFIG.roomMinZ = adjustedBox.min.z + padWall;
-        HAND_CONFIG.roomMaxZ = adjustedBox.max.z - padWall;
-        HAND_CONFIG.floorY = adjustedBox.min.y;
-        HAND_CONFIG.ceilingY = adjustedBox.max.y;
+        CAM_CONFIG.roomMinX = adjustedBox.min.x + padWall;
+        CAM_CONFIG.roomMaxX = adjustedBox.max.x - padWall;
+        CAM_CONFIG.roomMinZ = adjustedBox.min.z + padWall;
+        CAM_CONFIG.roomMaxZ = adjustedBox.max.z - padWall;
+        CAM_CONFIG.floorY = adjustedBox.min.y;
+        CAM_CONFIG.ceilingY = adjustedBox.max.y;
 
         obstacleBoxes.length = 0;
-        let detectedBedTop = HAND_CONFIG.floorY + 0.85;
+        let detectedBedTop = CAM_CONFIG.floorY + 0.85;
         let foundBedCandidate = false;
 
         rootObj.traverse((child) => {
@@ -303,38 +293,29 @@ pos: (0.00, 0.00, 0.00)</div>
           }
         });
 
-        HAND_CONFIG.bedTopY = detectedBedTop;
+        CAM_CONFIG.bedTopY = detectedBedTop;
 
-        // وضع القفاز الثابت فوق السدية بارتفاع مضبوط
-        const gloveY = Math.min(HAND_CONFIG.bedTopY + HAND_CONFIG.aboveBedOffset, HAND_CONFIG.ceilingY - 0.3);
-        staticGlove.position.set(0, gloveY, 0);
+        const yHeight = Math.min(CAM_CONFIG.bedTopY + CAM_CONFIG.aboveBedOffset, CAM_CONFIG.ceilingY - 0.3);
+        drawnHand.position.set(0, Math.min(CAM_CONFIG.bedTopY + 0.15, CAM_CONFIG.ceilingY - 0.35), 0);
 
-        // وضع اللاعب والكاميرا معاً في موقع آمن
-        playerPos.set(
-          0,
-          gloveY,
-          Math.min(HAND_CONFIG.roomMaxZ - 0.8, 1.5)
-        );
-        playerPos.copy(applyConstraints(playerPos));
-        playerRig.position.copy(playerPos);
-
-        camera.position.set(playerPos.x, playerPos.y + 0.9, playerPos.z + 1.4);
-        controls.target.copy(playerPos);
+        camPos.set(0, yHeight, Math.min(CAM_CONFIG.roomMaxZ - 0.8, 2.0));
+        camPos.copy(applyCameraConstraints(camPos));
+        camera.position.copy(camPos);
+        controls.target.set(0, yHeight - 0.1, 0);
         controls.update();
-        prevPlayerPos.copy(playerPos);
       }
     }
 
     function loadSceneFiles() {
       const mtlLoader = new MTLLoader();
       mtlLoader.load(
-        HAND_CONFIG.mtlFile,
+        CAM_CONFIG.mtlFile,
         (materials) => {
           materials.preload();
           const objLoader = new OBJLoader();
           objLoader.setMaterials(materials);
           objLoader.load(
-            HAND_CONFIG.objFile,
+            CAM_CONFIG.objFile,
             (obj) => {
               scene.add(obj);
               analyzeLoadedModel(obj);
@@ -352,7 +333,7 @@ pos: (0.00, 0.00, 0.00)</div>
           console.warn('MTL warning, trying OBJ directly:', err);
           const objLoader = new OBJLoader();
           objLoader.load(
-            HAND_CONFIG.objFile,
+            CAM_CONFIG.objFile,
             (obj) => {
               scene.add(obj);
               analyzeLoadedModel(obj);
@@ -375,9 +356,9 @@ pos: (0.00, 0.00, 0.00)</div>
     const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, w: false, s: false, a: false, d: false };
 
     function applyDeadzone(val) {
-      if (Math.abs(val) < HAND_CONFIG.deadzone) return 0;
+      if (Math.abs(val) < CAM_CONFIG.deadzone) return 0;
       const sign = Math.sign(val);
-      return sign * ((Math.abs(val) - HAND_CONFIG.deadzone) / (1 - HAND_CONFIG.deadzone));
+      return sign * ((Math.abs(val) - CAM_CONFIG.deadzone) / (1 - CAM_CONFIG.deadzone));
     }
 
     window.updateHandSensor = function (x, y, z = 0) {
@@ -408,9 +389,9 @@ pos: (0.00, 0.00, 0.00)</div>
 
     document.getElementById('btn-cal').addEventListener('click', () => window.calibrateHand());
     document.getElementById('btn-flip').addEventListener('click', () => {
-      HAND_CONFIG.invertX *= -1;
-      HAND_CONFIG.invertZ *= -1;
-      setStatus('تم تبديل اتجاه الحركة');
+      CAM_CONFIG.invertX *= -1;
+      CAM_CONFIG.invertZ *= -1;
+      setStatus('تم تبديل اتجاه حركة الكاميرا');
     });
 
     document.getElementById('btn-serial').addEventListener('click', async () => {
@@ -450,10 +431,10 @@ pos: (0.00, 0.00, 0.00)</div>
       if (lk in keys) keys[lk] = false;
     });
 
-    function applyConstraints(pos) {
-      const r = HAND_CONFIG.actorRadius;
-      pos.x = Math.max(HAND_CONFIG.roomMinX + r, Math.min(HAND_CONFIG.roomMaxX - r, pos.x));
-      pos.z = Math.max(HAND_CONFIG.roomMinZ + r, Math.min(HAND_CONFIG.roomMaxZ - r, pos.z));
+    function applyCameraConstraints(pos) {
+      const r = CAM_CONFIG.camRadius;
+      pos.x = Math.max(CAM_CONFIG.roomMinX + r, Math.min(CAM_CONFIG.roomMaxX - r, pos.x));
+      pos.z = Math.max(CAM_CONFIG.roomMinZ + r, Math.min(CAM_CONFIG.roomMaxZ - r, pos.z));
 
       for (const box of obstacleBoxes) {
         const minX = box.minX - r;
@@ -475,21 +456,22 @@ pos: (0.00, 0.00, 0.00)</div>
         }
       }
 
-      const desiredY = HAND_CONFIG.bedTopY + HAND_CONFIG.aboveBedOffset;
-      const maxSafeY = HAND_CONFIG.ceilingY - 0.30;
-      pos.y = Math.max(HAND_CONFIG.floorY + 0.1, Math.min(desiredY, maxSafeY));
+      const desiredY = CAM_CONFIG.bedTopY + CAM_CONFIG.aboveBedOffset;
+      const maxSafeY = CAM_CONFIG.ceilingY - 0.30;
+      pos.y = Math.max(CAM_CONFIG.floorY + 0.1, Math.min(desiredY, maxSafeY));
       return pos;
     }
 
     const clock = new THREE.Clock();
-    const deltaMove = new THREE.Vector3();
+    const prevCamPos = new THREE.Vector3().copy(camPos);
+    const deltaCam = new THREE.Vector3();
 
     function animate() {
       requestAnimationFrame(animate);
       const dt = Math.min(clock.getDelta(), 0.05);
 
-      let rightVal = (rawX - calX) * HAND_CONFIG.sensitivity * HAND_CONFIG.invertX;
-      let forwardVal = (rawY - calY) * HAND_CONFIG.sensitivity * HAND_CONFIG.invertZ;
+      let rightVal = (rawX - calX) * CAM_CONFIG.sensitivity * CAM_CONFIG.invertX;
+      let forwardVal = (rawY - calY) * CAM_CONFIG.sensitivity * CAM_CONFIG.invertZ;
 
       if (keys.ArrowRight || keys.d) rightVal = 1;
       if (keys.ArrowLeft  || keys.a) rightVal = -1;
@@ -500,32 +482,26 @@ pos: (0.00, 0.00, 0.00)</div>
       const moveForward = applyDeadzone(forwardVal);
 
       const desiredVel = new THREE.Vector3(
-        moveRight * HAND_CONFIG.moveSpeed,
+        moveRight * CAM_CONFIG.moveSpeed,
         0,
-        -moveForward * HAND_CONFIG.moveSpeed
+        -moveForward * CAM_CONFIG.moveSpeed
       );
 
-      prevPlayerPos.copy(playerPos);
+      prevCamPos.copy(camPos);
 
-      playerVel.lerp(desiredVel, HAND_CONFIG.smoothing);
-      playerPos.x += playerVel.x * dt;
-      playerPos.z += playerVel.z * dt;
-      applyConstraints(playerPos);
+      camVel.lerp(desiredVel, CAM_CONFIG.smoothing);
+      camPos.x += camVel.x * dt;
+      camPos.z += camVel.z * dt;
+      applyCameraConstraints(camPos);
 
-      playerRig.position.copy(playerPos);
-      if (playerVel.lengthSq() > 0.002) {
-        playerRig.rotation.y = Math.atan2(-playerVel.x, -playerVel.z);
-      }
-
-      // تحريك الكاميرا ونقطة الرؤية بنفس إزاحة اللاعب
-      deltaMove.subVectors(playerPos, prevPlayerPos);
-      camera.position.add(deltaMove);
-      controls.target.add(deltaMove);
+      camera.position.copy(camPos);
+      deltaCam.subVectors(camPos, prevCamPos);
+      controls.target.add(deltaCam);
       controls.update();
 
       telemetryEl.textContent =
         `ax: ${rawX.toFixed(2)} | ay: ${rawY.toFixed(2)} | az: ${rawZ.toFixed(2)}\n` +
-        `pos: (${playerPos.x.toFixed(2)}, ${playerPos.y.toFixed(2)}, ${playerPos.z.toFixed(2)})`;
+        `cam: (${camPos.x.toFixed(2)}, ${camPos.y.toFixed(2)}, ${camPos.z.toFixed(2)})`;
 
       renderer.render(scene, camera);
     }
