@@ -1,166 +1,544 @@
-// ==========================================
-// 1. إعدادات الكف والسرعة والقيود
-// ==========================================
-const HAND_CONFIG = {
-  // حدود الغرفة الداخلية (عدّلها لتطابق أبعاد غرفتك في المشهد)
-  roomHalfW: 5.5,
-  roomHalfD: 5.5,
-  ceilingY: 3.4,
-  actorRadius: 0.35,
-
-  // ارتفاع السدية + ارتفاع بسيط فوقها
-  bedTopY: 0.85,
-  aboveBedOffset: 0.22,
-
-  // حركة بطيئة وسلسة للكف
-  moveSpeed: 1.25,       // سرعة بطيئة ومضبوطة
-  smoothing: 0.10,       // تنعيم الحركة
-  deadzone: 0.12,        // منع الاهتزاز البسيط
-  sensitivity: 1.35,     // حساسية حركة الكف
-
-  // اعكس الإشارة (اجعلها -1) إذا ظهر أي اتجاه معكوس حسب مسكة كفك
-  invertRightLeft: 1,
-  invertForwardBack: 1
-};
-
-const HAND_TARGET_Y = HAND_CONFIG.bedTopY + HAND_CONFIG.aboveBedOffset;
-
-// مناطق السرير والأجهزة الممنوع الصعود فوقها أو اختراقها
-// عدّل { minX, maxX, minZ, maxZ, topY } لتطابق السدية والأجهزة في عالمك
-const HAND_OBSTACLES = [
-  { minX: -1.4, maxX: 1.4, minZ: -2.2, maxZ: 0.2, topY: HAND_CONFIG.bedTopY },
-  { minX: 2.2,  maxX: 3.4, minZ: -1.8, maxZ: -0.6, topY: 1.5 },
-  { minX: -3.4, maxX: -2.2, minZ: 1.2, maxZ: 2.4, topY: 1.4 }
-];
-
-// ==========================================
-// 2. حالة الكف والمعايرة واستقبال البيانات
-// ==========================================
-let handRawX = 0;
-let handRawY = 0;
-let handRawZ = 0;
-
-let handCalX = 0;
-let handCalY = 0;
-let handCalZ = 0;
-
-const handPos = new THREE.Vector3(0, HAND_TARGET_Y, 2.0);
-const handVel = new THREE.Vector3(0, 0, 0);
-
-function handDeadzone(val) {
-  if (Math.abs(val) < HAND_CONFIG.deadzone) return 0;
-  const sign = Math.sign(val);
-  return sign * ((Math.abs(val) - HAND_CONFIG.deadzone) / (1 - HAND_CONFIG.deadzone));
-}
-
-// استدعِ هذه الدالة من كودك عند وصول قراءة جديدة من الحساس (MPU-6050)
-window.updateHandSensor = function (x, y, z = 0) {
-  handRawX = Number(x) || 0;
-  handRawY = Number(y) || 0;
-  handRawZ = Number(z) || 0;
-};
-
-// معايرة وضع الكف الطبيعي كنقطة صفر
-window.calibrateHand = function () {
-  handCalX = handRawX;
-  handCalY = handRawY;
-  handCalZ = handRawZ;
-};
-
-// قراءة سطر نصي مثل "X,Y,Z" أو JSON
-window.parseHandLine = function (line) {
-  const clean = String(line || '').trim();
-  if (!clean) return;
-
-  if (clean.startsWith('{')) {
-    try {
-      const obj = JSON.parse(clean);
-      window.updateHandSensor(
-        obj.x ?? obj.ax ?? obj.roll ?? 0,
-        obj.y ?? obj.ay ?? obj.pitch ?? 0,
-        obj.z ?? obj.az ?? 0
-      );
-      return;
-    } catch (_) {}
-  }
-
-  const nums = clean.match(/-?\d+(\.\d+)?/g);
-  if (nums && nums.length >= 2) {
-    window.updateHandSensor(
-      parseFloat(nums[0]),
-      parseFloat(nums[1]),
-      nums[2] !== undefined ? parseFloat(nums[2]) : 0
-    );
-  }
-};
-
-// ==========================================
-// 3. تطبيق القيود: داخل الغرفة، بدون اختراق، وارتفاع السدية
-// ==========================================
-function applyHandConstraints(pos) {
-  // البقاء داخل حدود الغرفة فقط وعدم الالتصاق أو اختراق الجدران
-  const maxX = HAND_CONFIG.roomHalfW - HAND_CONFIG.actorRadius;
-  const maxZ = HAND_CONFIG.roomHalfD - HAND_CONFIG.actorRadius;
-  pos.x = Math.max(-maxX, Math.min(maxX, pos.x));
-  pos.z = Math.max(-maxZ, Math.min(maxZ, pos.z));
-
-  // منع الصعود فوق السدية أو الأجهزة أو الامتزاج بها
-  for (const box of HAND_OBSTACLES) {
-    const minX = box.minX - HAND_CONFIG.actorRadius;
-    const maxBoxX = box.maxX + HAND_CONFIG.actorRadius;
-    const minZ = box.minZ - HAND_CONFIG.actorRadius;
-    const maxBoxZ = box.maxZ + HAND_CONFIG.actorRadius;
-
-    if (pos.x > minX && pos.x < maxBoxX && pos.z > minZ && pos.z < maxBoxZ) {
-      const dLeft = Math.abs(pos.x - minX);
-      const dRight = Math.abs(maxBoxX - pos.x);
-      const dFront = Math.abs(pos.z - minZ);
-      const dBack = Math.abs(maxBoxZ - pos.z);
-      const minDist = Math.min(dLeft, dRight, dFront, dBack);
-
-      if (minDist === dLeft) pos.x = minX;
-      else if (minDist === dRight) pos.x = maxBoxX;
-      else if (minDist === dFront) pos.z = minZ;
-      else pos.z = maxBoxZ;
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>محاكي غرفة العمليات - untitled.obj + MPU-6050</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #0d131a;
+      color: #eef4fa;
+      font-family: Tahoma, Arial, sans-serif;
+      overflow: hidden;
     }
-  }
+    #canvas-wrap {
+      width: 100vw;
+      height: 100vh;
+    }
+    .hud {
+      position: fixed;
+      top: 14px;
+      right: 14px;
+      z-index: 10;
+      background: rgba(15, 23, 34, 0.88);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 12px;
+      padding: 12px 14px;
+      width: 330px;
+      backdrop-filter: blur(8px);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+    .hud h1 {
+      font-size: 15px;
+      margin-bottom: 6px;
+      color: #67e8f9;
+    }
+    .status {
+      margin: 6px 0 10px;
+      padding: 6px 8px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.06);
+      font-size: 12px;
+      color: #cbd5e1;
+      word-break: break-word;
+    }
+    .btns {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    button {
+      background: #0284c7;
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button:hover { background: #0369a1; }
+    button.secondary { background: #334155; }
+    button.secondary:hover { background: #475569; }
+    .telemetry {
+      font-family: Consolas, monospace;
+      direction: ltr;
+      text-align: left;
+      font-size: 12px;
+      color: #a5f3fc;
+      white-space: pre-line;
+    }
+    .note {
+      margin-top: 8px;
+      font-size: 11px;
+      color: #94a3b8;
+    }
+  </style>
+</head>
+<body>
+  <div id="canvas-wrap"></div>
 
-  // الارتفاع: أعلى بقليل من السدية، وأقل دائماً من السقف
-  const maxCeilingY = HAND_CONFIG.ceilingY - 0.35;
-  pos.y = Math.min(HAND_TARGET_Y, maxCeilingY);
+  <div class="hud">
+    <h1>تحكم الكف (MPU-6050) - untitled.obj</h1>
+    <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
 
-  return pos;
-}
+    <div class="btns">
+      <button id="btn-serial">ربط USB (Serial)</button>
+      <button id="btn-ble">ربط Bluetooth</button>
+      <button id="btn-cal" class="secondary">معايرة الكف (0)</button>
+      <button id="btn-flip" class="secondary">عكس اتجاه</button>
+    </div>
 
-// ==========================================
-// 4. تشغيل حركة الكف على كائن اللاعب/اليد داخل حلقة التحديث
-// ==========================================
-// مرّر كائن اللاعب/الأداة (مثلاً player أو handMesh) وفارق الزمن dt داخل animate()
-function stepHandControl(targetObject, dt) {
-  if (!targetObject) return;
-  const safeDt = Math.min(dt || 0.016, 0.05);
+    <div class="telemetry" id="telemetry">x: 0.00 | y: 0.00 | z: 0.00
+pos: (0.00, 0.00, 0.00)</div>
 
-  // يمين / يسار بالكف
-  const rightInput = handDeadzone(
-    (handRawX - handCalX) * HAND_CONFIG.sensitivity * HAND_CONFIG.invertRightLeft
-  );
+    <div class="note">
+      • يمكنك إرسال البيانات عبر <code>window.parseHandLine("x,y,z")</code> أو WebSocket إلى <code>ws://localhost:81</code> أو أسهم الكيبورد للاختبار.
+    </div>
+  </div>
 
-  // أمام / خلف بالكف (الأمام يتجه للأمام -Z، والخلف يرجع +Z)
-  const forwardInput = handDeadzone(
-    (handRawY - handCalY) * HAND_CONFIG.sensitivity * HAND_CONFIG.invertForwardBack
-  );
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
 
-  const desiredVel = new THREE.Vector3(
-    rightInput * HAND_CONFIG.moveSpeed,
-    0,
-    -forwardInput * HAND_CONFIG.moveSpeed
-  );
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+    import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 
-  handVel.lerp(desiredVel, HAND_CONFIG.smoothing);
+    const statusEl = document.getElementById('status');
+    const telemetryEl = document.getElementById('telemetry');
+    const setStatus = (msg) => { statusEl.textContent = 'الحالة: ' + msg; };
 
-  handPos.x += handVel.x * safeDt;
-  handPos.z += handVel.z * safeDt;
-  applyHandConstraints(handPos);
+    // ==========================================
+    // 1. إعدادات الكف والسرعة والقيود
+    // ==========================================
+    const HAND_CONFIG = {
+      mtlFile: './untitled.mtl',
+      objFile: './untitled.obj',
 
-  targetObject.position.copy(handPos);
-}
+      // إعدادات تُحدّث تلقائياً بعد تحميل الموديل، ويمكن تعديلها يدوياً
+      roomMinX: -4.5,
+      roomMaxX: 4.5,
+      roomMinZ: -4.5,
+      roomMaxZ: 4.5,
+      floorY: 0,
+      ceilingY: 3.2,
+      bedTopY: 0.85,
+      aboveBedOffset: 0.22, // أعلى بقليل من السدية
+
+      actorRadius: 0.30,
+      moveSpeed: 1.20,      // سرعة بطيئة ومضبوطة
+      smoothing: 0.10,      // تنعيم حركة الكف
+      deadzone: 0.12,       // منع الاهتزاز الطفيف
+      sensitivity: 1.35,    // حساسية حركة الكف
+      invertX: 1,
+      invertZ: 1
+    };
+
+    // مناطق منع الصعود فوقها أو اختراقها (السرير والأجهزة)
+    // تُستخرج تلقائياً من قطع الموديل إذا وُجدت، بالإضافة لأي منطقة تضيفها هنا
+    const obstacleBoxes = [];
+
+    // ==========================================
+    // 2. المشهد، الكاميرا، الإضاءة، والتحكم بالكاميرا
+    // ==========================================
+    const container = document.getElementById('canvas-wrap');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x101722);
+
+    const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 200);
+    camera.position.set(0, 4.2, 6.5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    container.appendChild(renderer.domElement);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.target.set(0, 1.0, 0);
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    dirLight.position.set(5, 10, 7);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.45);
+    fillLight.position.set(-5, 5, -5);
+    scene.add(fillLight);
+
+    // مؤشر اللاعب / الكف في المشهد
+    const actorGroup = new THREE.Group();
+    const actorSphere = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 24, 24),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.35 })
+    );
+    actorSphere.castShadow = true;
+    actorGroup.add(actorSphere);
+
+    const actorTip = new THREE.Mesh(
+      new THREE.ConeGeometry(0.10, 0.24, 16),
+      new THREE.MeshStandardMaterial({ color: 0xef4444 })
+    );
+    actorTip.rotation.x = -Math.PI / 2;
+    actorTip.position.set(0, 0, -0.28);
+    actorGroup.add(actorTip);
+    scene.add(actorGroup);
+
+    const actorPos = new THREE.Vector3(0, 1.1, 1.5);
+    const actorVel = new THREE.Vector3(0, 0, 0);
+
+    // ==========================================
+    // 3. تحميل untitled.mtl و untitled.obj وحساب الحدود
+    // ==========================================
+    function analyzeLoadedModel(rootObj) {
+      rootObj.traverse((child) => {
+        if (child.isMesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+          if (!child.material) {
+            child.material = new THREE.MeshStandardMaterial({ color: 0x94a3b8 });
+          }
+        }
+      });
+
+      const fullBox = new THREE.Box3().setFromObject(rootObj);
+      if (!fullBox.isEmpty()) {
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        fullBox.getSize(size);
+        fullBox.getCenter(center);
+
+        // جعل الأرضية عند Y = 0 وتوسيط الغرفة أفقياً لتسهيل الحدود
+        rootObj.position.x -= center.x;
+        rootObj.position.z -= center.z;
+        rootObj.position.y -= fullBox.min.y;
+        rootObj.updateMatrixWorld(true);
+
+        const adjustedBox = new THREE.Box3().setFromObject(rootObj);
+        const padWall = Math.min(0.4, Math.max(0.15, size.x * 0.04));
+
+        HAND_CONFIG.roomMinX = adjustedBox.min.x + padWall;
+        HAND_CONFIG.roomMaxX = adjustedBox.max.x - padWall;
+        HAND_CONFIG.roomMinZ = adjustedBox.min.z + padWall;
+        HAND_CONFIG.roomMaxZ = adjustedBox.max.z - padWall;
+        HAND_CONFIG.floorY = adjustedBox.min.y;
+        HAND_CONFIG.ceilingY = adjustedBox.max.y;
+
+        // تقدير ارتفاع السدية واستخراج العوائق الداخلية (مثل السرير والأجهزة)
+        obstacleBoxes.length = 0;
+        let detectedBedTop = HAND_CONFIG.floorY + 0.85;
+        let foundBedCandidate = false;
+
+        rootObj.traverse((child) => {
+          if (!child.isMesh) return;
+          const b = new THREE.Box3().setFromObject(child);
+          const bSize = new THREE.Vector3();
+          b.getSize(bSize);
+
+          const isWholeRoom =
+            bSize.x > size.x * 0.88 &&
+            bSize.z > size.z * 0.88 &&
+            bSize.y > size.y * 0.75;
+
+          const isFloorOrCeiling =
+            (bSize.x > size.x * 0.8 && bSize.z > size.z * 0.8 && bSize.y < 0.25);
+
+          if (!isWholeRoom && !isFloorOrCeiling && bSize.x > 0.2 && bSize.z > 0.2 && b.max.y > 0.35) {
+            obstacleBoxes.push({
+              minX: b.min.x,
+              maxX: b.max.x,
+              minZ: b.min.z,
+              maxZ: b.max.z,
+              topY: b.max.y
+            });
+
+            // اعتبار جسم متوسط الارتفاع قريب من المنتصف كمرشح للسدية
+            const distFromCenter = Math.hypot((b.min.x + b.max.x) * 0.5, (b.min.z + b.max.z) * 0.5);
+            if (!foundBedCandidate && b.max.y >= 0.55 && b.max.y <= 1.45 && distFromCenter < Math.max(size.x, size.z) * 0.45) {
+              detectedBedTop = b.max.y;
+              foundBedCandidate = true;
+            }
+          }
+        });
+
+        HAND_CONFIG.bedTopY = detectedBedTop;
+
+        // ضبط الكاميرا ونقطة البداية تلقائياً حسب حجم الغرفة
+        const maxDim = Math.max(size.x, size.z, 2);
+        camera.position.set(0, Math.min(HAND_CONFIG.ceilingY * 0.85, maxDim * 0.65), maxDim * 0.85);
+        controls.target.set(0, HAND_CONFIG.bedTopY, 0);
+        controls.update();
+
+        actorPos.set(
+          0,
+          Math.min(HAND_CONFIG.bedTopY + HAND_CONFIG.aboveBedOffset, HAND_CONFIG.ceilingY - 0.3),
+          Math.min(HAND_CONFIG.roomMaxZ - 0.6, 1.5)
+        );
+        actorPos.copy(applyConstraints(actorPos));
+        actorGroup.position.copy(actorPos);
+      }
+    }
+
+    function loadSceneFiles() {
+      const mtlLoader = new MTLLoader();
+      mtlLoader.load(
+        HAND_CONFIG.mtlFile,
+        (materials) => {
+          materials.preload();
+          const objLoader = new OBJLoader();
+          objLoader.setMaterials(materials);
+          objLoader.load(
+            HAND_CONFIG.objFile,
+            (obj) => {
+              scene.add(obj);
+              analyzeLoadedModel(obj);
+              setStatus('تم تحميل untitled.mtl و untitled.obj بنجاح');
+            },
+            undefined,
+            (err) => {
+              console.error(err);
+              setStatus('خطأ في تحميل untitled.obj — تأكد من وجود الملف بنفس المجلد');
+            }
+          );
+        },
+        undefined,
+        (err) => {
+          console.warn('MTL warning, trying OBJ directly:', err);
+          const objLoader = new OBJLoader();
+          objLoader.load(
+            HAND_CONFIG.objFile,
+            (obj) => {
+              scene.add(obj);
+              analyzeLoadedModel(obj);
+              setStatus('تم تحميل untitled.obj (بدون MTL)');
+            },
+            undefined,
+            (objErr) => {
+              console.error(objErr);
+              setStatus('تعذر تحميل untitled.obj — راجع Console أو مسار الملف');
+            }
+          );
+        }
+      );
+    }
+
+    loadSceneFiles();
+
+    // ==========================================
+    // 4. استقبال بيانات الكف (MPU-6050) والمعايرة
+    // ==========================================
+    let rawX = 0, rawY = 0, rawZ = 0;
+    let calX = 0, calY = 0, calZ = 0;
+    const keys = { ArrowUp: false, ArrowDown: false, ArrowLeft: false, ArrowRight: false, w: false, s: false, a: false, d: false };
+
+    function applyDeadzone(val) {
+      if (Math.abs(val) < HAND_CONFIG.deadzone) return 0;
+      const sign = Math.sign(val);
+      return sign * ((Math.abs(val) - HAND_CONFIG.deadzone) / (1 - HAND_CONFIG.deadzone));
+    }
+
+    window.updateHandSensor = function (x, y, z = 0) {
+      rawX = Number(x) || 0;
+      rawY = Number(y) || 0;
+      rawZ = Number(z) || 0;
+    };
+
+    window.calibrateHand = function () {
+      calX = rawX;
+      calY = rawY;
+      calZ = rawZ;
+      setStatus('تمت معايرة وضع الكف الحالي كـ نقطة صفر');
+    };
+
+    window.parseHandLine = function (line) {
+      const clean = String(line || '').trim();
+      if (!clean) return;
+      if (clean.startsWith('{')) {
+        try {
+          const obj = JSON.parse(clean);
+          window.updateHandSensor(
+            obj.x ?? obj.ax ?? obj.roll ?? 0,
+            obj.y ?? obj.ay ?? obj.pitch ?? 0,
+            obj.z ?? obj.az ?? 0
+          );
+          return;
+        } catch (_) {}
+      }
+      const nums = clean.match(/-?\d+(\.\d+)?/g);
+      if (nums && nums.length >= 2) {
+        window.updateHandSensor(
+          parseFloat(nums[0]),
+          parseFloat(nums[1]),
+          nums[2] !== undefined ? parseFloat(nums[2]) : 0
+        );
+      }
+    };
+
+    document.getElementById('btn-cal').addEventListener('click', () => window.calibrateHand());
+    document.getElementById('btn-flip').addEventListener('click', () => {
+      HAND_CONFIG.invertX *= -1;
+      HAND_CONFIG.invertZ *= -1;
+      setStatus('تم تبديل اتجاه حركة الكف');
+    });
+
+    // اتصال USB (Web Serial)
+    document.getElementById('btn-serial').addEventListener('click', async () => {
+      if (!('serial' in navigator)) {
+        setStatus('المتصفح لا يدعم Web Serial — استخدم Chrome أو Edge');
+        return;
+      }
+      try {
+        const port = await navigator.serial.requestPort();
+        await port.open({ baudRate: 115200 });
+        setStatus('متصل عبر USB (Serial)');
+        const decoder = new TextDecoderStream();
+        port.readable.pipeTo(decoder.writable);
+        const reader = decoder.readable.getReader();
+        let buf = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += value;
+          const parts = buf.split(/\r?\n/);
+          buf = parts.pop();
+          for (const p of parts) window.parseHandLine(p);
+        }
+      } catch (e) {
+        setStatus('فشل اتصال USB: ' + e.message);
+      }
+    });
+
+    // اتصال Bluetooth (Web Bluetooth)
+    document.getElementById('btn-ble').addEventListener('click', async () => {
+      if (!('bluetooth' in navigator)) {
+        setStatus('المتصفح لا يدعم Web Bluetooth');
+        return;
+      }
+      try {
+        const device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: ['6e400001-b5a3-f393-e0a9-e50e24dcca9e']
+        });
+        setStatus('تم اختيار جهاز البلوتوث: ' + (device.name || 'ESP32'));
+      } catch (e) {
+        setStatus('تعذر البلوتوث: ' + e.message);
+      }
+    });
+
+    // دعم WebSocket اختياري إذا أرسلت من واجهة/سيرفر آخر
+    try {
+      const ws = new WebSocket('ws://localhost:81');
+      ws.onmessage = (ev) => window.parseHandLine(String(ev.data));
+    } catch (_) {}
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key in keys) keys[e.key] = true;
+      const lk = e.key.toLowerCase();
+      if (lk in keys) keys[lk] = true;
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.key in keys) keys[e.key] = false;
+      const lk = e.key.toLowerCase();
+      if (lk in keys) keys[lk] = false;
+    });
+
+    // ==========================================
+    // 5. القيود: داخل الغرفة، بدون اختراق، وارتفاع السدية
+    // ==========================================
+    function applyConstraints(pos) {
+      const r = HAND_CONFIG.actorRadius;
+      pos.x = Math.max(HAND_CONFIG.roomMinX + r, Math.min(HAND_CONFIG.roomMaxX - r, pos.x));
+      pos.z = Math.max(HAND_CONFIG.roomMinZ + r, Math.min(HAND_CONFIG.roomMaxZ - r, pos.z));
+
+      for (const box of obstacleBoxes) {
+        const minX = box.minX - r;
+        const maxX = box.maxX + r;
+        const minZ = box.minZ - r;
+        const maxZ = box.maxZ + r;
+
+        if (pos.x > minX && pos.x < maxX && pos.z > minZ && pos.z < maxZ) {
+          const dLeft = Math.abs(pos.x - minX);
+          const dRight = Math.abs(maxX - pos.x);
+          const dFront = Math.abs(pos.z - minZ);
+          const dBack = Math.abs(maxZ - pos.z);
+          const minD = Math.min(dLeft, dRight, dFront, dBack);
+
+          if (minD === dLeft) pos.x = minX;
+          else if (minD === dRight) pos.x = maxX;
+          else if (minD === dFront) pos.z = minZ;
+          else pos.z = maxZ;
+        }
+      }
+
+      const desiredY = HAND_CONFIG.bedTopY + HAND_CONFIG.aboveBedOffset;
+      const maxSafeY = HAND_CONFIG.ceilingY - 0.30;
+      pos.y = Math.max(HAND_CONFIG.floorY + 0.1, Math.min(desiredY, maxSafeY));
+      return pos;
+    }
+
+    // ==========================================
+    // 6. حلقة التحديث والرسم
+    // ==========================================
+    const clock = new THREE.Clock();
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      let rightVal = (rawX - calX) * HAND_CONFIG.sensitivity * HAND_CONFIG.invertX;
+      let forwardVal = (rawY - calY) * HAND_CONFIG.sensitivity * HAND_CONFIG.invertZ;
+
+      if (keys.ArrowRight || keys.d) rightVal = 1;
+      if (keys.ArrowLeft  || keys.a) rightVal = -1;
+      if (keys.ArrowUp    || keys.w) forwardVal = 1;
+      if (keys.ArrowDown  || keys.s) forwardVal = -1;
+
+      const moveRight = applyDeadzone(rightVal);
+      const moveForward = applyDeadzone(forwardVal);
+
+      const desiredVel = new THREE.Vector3(
+        moveRight * HAND_CONFIG.moveSpeed,
+        0,
+        -moveForward * HAND_CONFIG.moveSpeed
+      );
+
+      actorVel.lerp(desiredVel, HAND_CONFIG.smoothing);
+      actorPos.x += actorVel.x * dt;
+      actorPos.z += actorVel.z * dt;
+      applyConstraints(actorPos);
+
+      actorGroup.position.copy(actorPos);
+      if (actorVel.lengthSq() > 0.002) {
+        actorGroup.rotation.y = Math.atan2(-actorVel.x, -actorVel.z);
+      }
+
+      controls.update();
+      telemetryEl.textContent =
+        `x: ${rawX.toFixed(2)} | y: ${rawY.toFixed(2)} | z: ${rawZ.toFixed(2)}\n` +
+        `pos: (${actorPos.x.toFixed(2)}, ${actorPos.y.toFixed(2)}, ${actorPos.z.toFixed(2)})`;
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    animate();
+  </script>
+</body>
+</html>
