@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>محاكي غرفة العمليات - تحكم الكاميرا (MPU-6050)</title>
+  <title>محاكي غرفة العمليات - حركة حرة للكاميرا (MPU-6050)</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -33,7 +33,7 @@
     .hud h1 {
       font-size: 15px;
       margin-bottom: 6px;
-      color: #6ee7b7;
+      color: #67e8f9;
     }
     .status {
       margin: 6px 0 10px;
@@ -51,7 +51,7 @@
       margin-bottom: 8px;
     }
     button {
-      background: #059669;
+      background: #0284c7;
       color: #fff;
       border: none;
       border-radius: 8px;
@@ -59,7 +59,7 @@
       font-size: 12px;
       cursor: pointer;
     }
-    button:hover { background: #047857; }
+    button:hover { background: #0369a1; }
     button.secondary { background: #334155; }
     button.secondary:hover { background: #475569; }
     .telemetry {
@@ -67,7 +67,7 @@
       direction: ltr;
       text-align: left;
       font-size: 12px;
-      color: #a7f3d0;
+      color: #a5f3fc;
       white-space: pre-line;
     }
     .note {
@@ -81,7 +81,7 @@
   <div id="canvas-wrap"></div>
 
   <div class="hud">
-    <h1>تحكم الكاميرا بالحساس (MPU-6050)</h1>
+    <h1>تحكم الكاميرا الحر (MPU-6050)</h1>
     <div id="status" class="status">الحالة: جاري تحميل untitled.mtl و untitled.obj...</div>
 
     <div class="btns">
@@ -94,7 +94,7 @@
 cam: (0.00, 0.00, 0.00)</div>
 
     <div class="note">
-      • حركة الحساس تحرّك الكاميرا فقط والكف مرسوم وثابت بمكانه.
+      • حركة الحساس تحرّك الكاميرا بحرية داخل الغرفة (بدون كف أخضر).
       <br>• أسهم الكيبورد / WASD تعمل كبديل اختبار سريع.
     </div>
   </div>
@@ -129,25 +129,23 @@ cam: (0.00, 0.00, 0.00)</div>
       floorY: 0,
       ceilingY: 3.2,
       bedTopY: 0.85,
-      aboveBedOffset: 0.25, // ارتفاع الكاميرا أعلى بقليل من السدية
+      aboveBedOffset: 0.25, // ارتفاع أعلى بقليل من السدية
 
-      camRadius: 0.30,
-      moveSpeed: 1.15,      // حركة بطيئة ومضبوطة للكاميرا
-      smoothing: 0.10,      // تنعيم حركة الكاميرا
-      deadzone: 0.12,       // منع الاهتزاز البسيط
-      sensitivity: 1.40,    // حساسية الحساس
+      wallMargin: 0.25,     // مسافة أمان بسيطة عن الجدران لعدم اختراقها
+      moveSpeed: 1.65,      // حركة بطيئة ومريحة ومستجيبة
+      smoothing: 0.14,      // سلاسة الحركة
+      deadzone: 0.08,       // عتبة خفيفة حتى يستجيب الحساس بسهولة
+      sensitivity: 1.60,    // حساسية الحركة
       invertX: 1,
       invertZ: 1
     };
-
-    const obstacleBoxes = [];
 
     const container = document.getElementById('canvas-wrap');
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x101722);
 
     const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.05, 200);
-    camera.position.set(0, 1.2, 2.2);
+    camera.position.set(0, 1.15, 2.0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(window.innerWidth, window.innerHeight);
@@ -157,9 +155,10 @@ cam: (0.00, 0.00, 0.00)</div>
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.target.set(0, 1.0, -0.5);
+    controls.dampingFactor = 0.08;
+    controls.target.set(0, 0.95, 0);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.88));
+    scene.add(new THREE.AmbientLight(0xffffff, 0.9));
     const dirLight = new THREE.DirectionalLight(0xffffff, 1.15);
     dirLight.position.set(5, 10, 7);
     dirLight.castShadow = true;
@@ -169,60 +168,7 @@ cam: (0.00, 0.00, 0.00)</div>
     fillLight.position.set(-5, 5, -5);
     scene.add(fillLight);
 
-    // الكف مرسوم وثابت في مكانه (لربطه باللمس والالتقاط لاحقاً)
-    function createGlovedHandModel() {
-      const handRoot = new THREE.Group();
-      const gloveMat = new THREE.MeshStandardMaterial({
-        color: 0x22c55e,
-        roughness: 0.42,
-        metalness: 0.04
-      });
-      const cuffMat = new THREE.MeshStandardMaterial({
-        color: 0x16a34a,
-        roughness: 0.5,
-        metalness: 0.05
-      });
-
-      const palm = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.065, 0.24), gloveMat);
-      palm.castShadow = true;
-      handRoot.add(palm);
-
-      const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.072, 0.14, 18), cuffMat);
-      cuff.rotation.x = Math.PI / 2;
-      cuff.position.set(0, -0.005, 0.18);
-      cuff.castShadow = true;
-      handRoot.add(cuff);
-
-      const fingerSpecs = [
-        { len: 0.135, x: -0.090, r: 0.022 },
-        { len: 0.155, x: -0.030, r: 0.023 },
-        { len: 0.145, x:  0.030, r: 0.022 },
-        { len: 0.120, x:  0.090, r: 0.020 }
-      ];
-
-      for (const f of fingerSpecs) {
-        const finger = new THREE.Mesh(new THREE.CapsuleGeometry(f.r, f.len, 6, 12), gloveMat);
-        finger.rotation.x = Math.PI / 2;
-        finger.position.set(f.x, 0.004, -(0.12 + f.len * 0.5));
-        finger.castShadow = true;
-        handRoot.add(finger);
-      }
-
-      const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.025, 0.10, 6, 12), gloveMat);
-      thumb.rotation.z = -Math.PI / 3.2;
-      thumb.rotation.y = 0.35;
-      thumb.position.set(0.145, 0.002, -0.02);
-      thumb.castShadow = true;
-      handRoot.add(thumb);
-
-      return handRoot;
-    }
-
-    const drawnHand = createGlovedHandModel();
-    drawnHand.position.set(0, 1.07, 0);
-    scene.add(drawnHand);
-
-    const camPos = new THREE.Vector3(0, 1.1, 2.2);
+    const camPos = new THREE.Vector3(0, 1.1, 2.0);
     const camVel = new THREE.Vector3(0, 0, 0);
 
     function analyzeLoadedModel(rootObj) {
@@ -249,59 +195,46 @@ cam: (0.00, 0.00, 0.00)</div>
         rootObj.updateMatrixWorld(true);
 
         const adjustedBox = new THREE.Box3().setFromObject(rootObj);
-        const padWall = Math.min(0.4, Math.max(0.15, size.x * 0.04));
 
-        CAM_CONFIG.roomMinX = adjustedBox.min.x + padWall;
-        CAM_CONFIG.roomMaxX = adjustedBox.max.x - padWall;
-        CAM_CONFIG.roomMinZ = adjustedBox.min.z + padWall;
-        CAM_CONFIG.roomMaxZ = adjustedBox.max.z - padWall;
+        CAM_CONFIG.roomMinX = adjustedBox.min.x;
+        CAM_CONFIG.roomMaxX = adjustedBox.max.x;
+        CAM_CONFIG.roomMinZ = adjustedBox.min.z;
+        CAM_CONFIG.roomMaxZ = adjustedBox.max.z;
         CAM_CONFIG.floorY = adjustedBox.min.y;
         CAM_CONFIG.ceilingY = adjustedBox.max.y;
 
-        obstacleBoxes.length = 0;
+        // تقدير ارتفاع السدية من قطع الموديل إن وُجدت
         let detectedBedTop = CAM_CONFIG.floorY + 0.85;
-        let foundBedCandidate = false;
-
+        let foundBed = false;
         rootObj.traverse((child) => {
           if (!child.isMesh) return;
           const b = new THREE.Box3().setFromObject(child);
           const bSize = new THREE.Vector3();
           b.getSize(bSize);
+          const isWholeRoom = bSize.x > size.x * 0.88 && bSize.z > size.z * 0.88 && bSize.y > size.y * 0.75;
+          const isFloorOrCeiling = bSize.x > size.x * 0.8 && bSize.z > size.z * 0.8 && bSize.y < 0.25;
+          const distFromCenter = Math.hypot((b.min.x + b.max.x) * 0.5, (b.min.z + b.max.z) * 0.5);
 
-          const isWholeRoom =
-            bSize.x > size.x * 0.88 &&
-            bSize.z > size.z * 0.88 &&
-            bSize.y > size.y * 0.75;
-
-          const isFloorOrCeiling =
-            (bSize.x > size.x * 0.8 && bSize.z > size.z * 0.8 && bSize.y < 0.25);
-
-          if (!isWholeRoom && !isFloorOrCeiling && bSize.x > 0.2 && bSize.z > 0.2 && b.max.y > 0.35) {
-            obstacleBoxes.push({
-              minX: b.min.x,
-              maxX: b.max.x,
-              minZ: b.min.z,
-              maxZ: b.max.z,
-              topY: b.max.y
-            });
-
-            const distFromCenter = Math.hypot((b.min.x + b.max.x) * 0.5, (b.min.z + b.max.z) * 0.5);
-            if (!foundBedCandidate && b.max.y >= 0.55 && b.max.y <= 1.45 && distFromCenter < Math.max(size.x, size.z) * 0.45) {
-              detectedBedTop = b.max.y;
-              foundBedCandidate = true;
-            }
+          if (!isWholeRoom && !isFloorOrCeiling && !foundBed && b.max.y >= 0.55 && b.max.y <= 1.45 && distFromCenter < Math.max(size.x, size.z) * 0.45) {
+            detectedBedTop = b.max.y;
+            foundBed = true;
           }
         });
-
         CAM_CONFIG.bedTopY = detectedBedTop;
 
-        const yHeight = Math.min(CAM_CONFIG.bedTopY + CAM_CONFIG.aboveBedOffset, CAM_CONFIG.ceilingY - 0.3);
-        drawnHand.position.set(0, Math.min(CAM_CONFIG.bedTopY + 0.15, CAM_CONFIG.ceilingY - 0.35), 0);
+        const targetHeight = Math.min(
+          CAM_CONFIG.bedTopY + CAM_CONFIG.aboveBedOffset,
+          CAM_CONFIG.ceilingY - 0.30
+        );
 
-        camPos.set(0, yHeight, Math.min(CAM_CONFIG.roomMaxZ - 0.8, 2.0));
-        camPos.copy(applyCameraConstraints(camPos));
+        camPos.set(
+          0,
+          targetHeight,
+          Math.min(CAM_CONFIG.roomMaxZ - CAM_CONFIG.wallMargin - 0.4, 2.0)
+        );
+        applyCameraConstraints(camPos);
         camera.position.copy(camPos);
-        controls.target.set(0, yHeight - 0.1, 0);
+        controls.target.set(0, CAM_CONFIG.bedTopY, 0);
         controls.update();
       }
     }
@@ -329,8 +262,7 @@ cam: (0.00, 0.00, 0.00)</div>
           );
         },
         undefined,
-        (err) => {
-          console.warn('MTL warning, trying OBJ directly:', err);
+        () => {
           const objLoader = new OBJLoader();
           objLoader.load(
             CAM_CONFIG.objFile,
@@ -431,30 +363,11 @@ cam: (0.00, 0.00, 0.00)</div>
       if (lk in keys) keys[lk] = false;
     });
 
+    // البقاء داخل الغرفة فقط (بدون اختراق الجدران)، بدون صعود للسقف، وبارتفاع أعلى بقليل من السدية
     function applyCameraConstraints(pos) {
-      const r = CAM_CONFIG.camRadius;
-      pos.x = Math.max(CAM_CONFIG.roomMinX + r, Math.min(CAM_CONFIG.roomMaxX - r, pos.x));
-      pos.z = Math.max(CAM_CONFIG.roomMinZ + r, Math.min(CAM_CONFIG.roomMaxZ - r, pos.z));
-
-      for (const box of obstacleBoxes) {
-        const minX = box.minX - r;
-        const maxX = box.maxX + r;
-        const minZ = box.minZ - r;
-        const maxZ = box.maxZ + r;
-
-        if (pos.x > minX && pos.x < maxX && pos.z > minZ && pos.z < maxZ) {
-          const dLeft = Math.abs(pos.x - minX);
-          const dRight = Math.abs(maxX - pos.x);
-          const dFront = Math.abs(pos.z - minZ);
-          const dBack = Math.abs(maxZ - pos.z);
-          const minD = Math.min(dLeft, dRight, dFront, dBack);
-
-          if (minD === dLeft) pos.x = minX;
-          else if (minD === dRight) pos.x = maxX;
-          else if (minD === dFront) pos.z = minZ;
-          else pos.z = maxZ;
-        }
-      }
+      const m = CAM_CONFIG.wallMargin;
+      pos.x = Math.max(CAM_CONFIG.roomMinX + m, Math.min(CAM_CONFIG.roomMaxX - m, pos.x));
+      pos.z = Math.max(CAM_CONFIG.roomMinZ + m, Math.min(CAM_CONFIG.roomMaxZ - m, pos.z));
 
       const desiredY = CAM_CONFIG.bedTopY + CAM_CONFIG.aboveBedOffset;
       const maxSafeY = CAM_CONFIG.ceilingY - 0.30;
@@ -463,8 +376,6 @@ cam: (0.00, 0.00, 0.00)</div>
     }
 
     const clock = new THREE.Clock();
-    const prevCamPos = new THREE.Vector3().copy(camPos);
-    const deltaCam = new THREE.Vector3();
 
     function animate() {
       requestAnimationFrame(animate);
@@ -487,21 +398,27 @@ cam: (0.00, 0.00, 0.00)</div>
         -moveForward * CAM_CONFIG.moveSpeed
       );
 
-      prevCamPos.copy(camPos);
-
       camVel.lerp(desiredVel, CAM_CONFIG.smoothing);
-      camPos.x += camVel.x * dt;
-      camPos.z += camVel.z * dt;
+
+      const stepX = camVel.x * dt;
+      const stepZ = camVel.z * dt;
+
+      camPos.copy(camera.position);
+      camPos.x += stepX;
+      camPos.z += stepZ;
       applyCameraConstraints(camPos);
 
+      const actualStepX = camPos.x - camera.position.x;
+      const actualStepZ = camPos.z - camera.position.z;
+
       camera.position.copy(camPos);
-      deltaCam.subVectors(camPos, prevCamPos);
-      controls.target.add(deltaCam);
+      controls.target.x += actualStepX;
+      controls.target.z += actualStepZ;
       controls.update();
 
       telemetryEl.textContent =
         `ax: ${rawX.toFixed(2)} | ay: ${rawY.toFixed(2)} | az: ${rawZ.toFixed(2)}\n` +
-        `cam: (${camPos.x.toFixed(2)}, ${camPos.y.toFixed(2)}, ${camPos.z.toFixed(2)})`;
+        `cam: (${camera.position.x.toFixed(2)}, ${camera.position.y.toFixed(2)}, ${camera.position.z.toFixed(2)})`;
 
       renderer.render(scene, camera);
     }
